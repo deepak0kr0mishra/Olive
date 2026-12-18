@@ -1,0 +1,881 @@
+package com.olive.diary.data.repository
+
+import androidx.room.withTransaction
+import com.olive.diary.data.backup.BackupCustomPage
+import com.olive.diary.data.backup.BackupDailyEntry
+import com.olive.diary.data.backup.BackupDayRating
+import com.olive.diary.data.backup.BackupGoal
+import com.olive.diary.data.backup.BackupHabit
+import com.olive.diary.data.backup.BackupParseResult
+import com.olive.diary.data.backup.BackupPreview
+import com.olive.diary.data.backup.BackupProfile
+import com.olive.diary.data.backup.OliveBackup
+import com.olive.diary.data.backup.OliveEncryptedBackupEnvelope
+import com.olive.diary.data.local.OliveDatabase
+import com.olive.diary.data.local.dao.PinnedSlotWithPage
+import com.olive.diary.data.local.entity.CustomPageEntity
+import com.olive.diary.data.local.entity.DailyEntryEntity
+import com.olive.diary.data.local.entity.GoalEntity
+import com.olive.diary.data.local.entity.GoalRatingEntity
+import com.olive.diary.data.local.entity.HabitEntity
+import com.olive.diary.data.local.entity.HabitRatingEntity
+import com.olive.diary.data.local.entity.PinnedSlotEntity
+import com.olive.diary.data.local.entity.ProfileEntity
+import com.olive.diary.data.local.entity.SecretEntryEntity
+import com.olive.diary.data.local.entity.SecretPageEntity
+import com.olive.diary.data.media.MediaStorage
+import com.olive.diary.data.model.PageDocument
+import com.olive.diary.data.preferences.AppPreferences
+import com.olive.diary.data.preferences.ThemeMode
+import com.olive.diary.data.security.BackupCrypto
+import com.olive.diary.data.security.PinHasher
+import com.olive.diary.data.security.SecretCipher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import java.time.YearMonth
+
+sealed interface SecretPatternUnlockResult {
+    data object Unlocked : SecretPatternUnlockResult
+    data object WrongPattern : SecretPatternUnlockResult
+    data object NoPatternSet : SecretPatternUnlockResult
+}
+
+data class SecretPageSummary(
+    val id: Long,
+    val profileId: Long,
+    val title: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+data class DecryptedSecretPage(
+    val id: Long,
+    val profileId: Long,
+    val title: String,
+    val content: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+/** Single source of truth coordinating Room persistence, Keystore encryption, and backups. */
+class OliveRepository(
+    private val database: OliveDatabase,
+    private val secretCipher: SecretCipher,
+    private val preferences: AppPreferences,
+    val mediaStorage: MediaStorage? = null,
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private val profileDao = database.profileDao()
+    private val dailyEntryDao = database.dailyEntryDao()
+    private val customPageDao = database.customPageDao()
+    private val pinnedSlotDao = database.pinnedSlotDao()
+    private val secretEntryDao = database.secretEntryDao()
+    private val secretPageDao = database.secretPageDao()
+    private val habitDao = database.habitDao()
+    private val goalDao = database.goalDao()
+
+    private val initMutex = Mutex()
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    val activeProfileId: StateFlow<Long?> = preferences.activeProfileId
+    val themeMode: StateFlow<ThemeMode> = preferences.themeMode
+
+    fun setThemeMode(mode: ThemeMode) {
+        preferences.setThemeMode(mode)
+    }
+
+    fun observeProfiles(): Flow<List<ProfileEntity>> = profileDao.observeAll()
+
+    fun observeProfile(profileId: Long): Flow<ProfileEntity?> = profileDao.observeById(profileId)
+
+    /** Ensures at least one profile exists with pre-seeded custom pages and pinned slots. */
+    suspend fun ensureInitialized(): Long = initMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val existing = profileDao.getAll()
+            if (existing.isEmpty()) {
+                val createdId = createProfileInternal(DEFAULT_PROFILE_NAME)
+                preferences.setActiveProfileId(createdId)
+                return@withContext createdId
+            }
+
+            val savedActive = preferences.activeProfileId.value
+            val validActive = existing.firstOrNull { it.id == savedActive }?.id ?: existing.first().id
+            if (savedActive != validActive) {
+                preferences.setActiveProfileId(validActive)
+            }
+            validActive
+        }
+    }
+
+    fun switchProfile(profileId: Long) {
+        preferences.setActiveProfileId(profileId)
+    }
+
+    suspend fun createProfile(name: String): Long {
+        val trimmed = name.trim().ifEmpty { "Profile" }
+        return withContext(Dispatchers.IO) {
+            val id = createProfileInternal(trimmed)
+            preferences.setActiveProfileId(id)
+            id
+        }
+    }
+
+    suspend fun renameProfile(profileId: Long, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            profileDao.rename(profileId, trimmed)
+        }
+    }
+
+    /** Deletes a profile and its Keystore secret key if more than one profile exists. */
+    suspend fun deleteProfile(profileId: Long): Boolean {
+        return withContext(Dispatchers.IO) {
+            val all = profileDao.getAll()
+            if (all.size <= 1) return@withContext false
+
+            database.withTransaction {
+                profileDao.deleteById(profileId)
+            }
+            runCatching { secretCipher.deleteKey(profileId) }
+
+            val remaining = profileDao.getAll()
+            if (preferences.activeProfileId.value == profileId && remaining.isNotEmpty()) {
+                preferences.setActiveProfileId(remaining.first().id)
+            }
+            true
+        }
+    }
+
+    private suspend fun createProfileInternal(name: String): Long {
+        val now = System.currentTimeMillis()
+        return database.withTransaction {
+            val profileId = profileDao.insert(ProfileEntity(name = name, createdAt = now))
+            DEFAULT_CUSTOM_PAGES.forEachIndexed { index, title ->
+                val pageId = customPageDao.insert(
+                    CustomPageEntity(
+                        profileId = profileId,
+                        title = title,
+                        content = "",
+                        createdAt = now + index,
+                        updatedAt = now,
+                    ),
+                )
+                pinnedSlotDao.upsert(
+                    PinnedSlotEntity(
+                        profileId = profileId,
+                        slotIndex = index,
+                        customPageId = pageId,
+                    ),
+                )
+            }
+            profileId
+        }
+    }
+
+    // --- 2027 Daily Pages ---
+
+    fun observeNonEmptyDatesForMonth(profileId: Long, yearMonth: YearMonth): Flow<Set<String>> {
+        val prefix = String.format("%04d-%02d-", yearMonth.year, yearMonth.monthValue)
+        return dailyEntryDao.observeNonEmptyDatesForMonth(profileId, prefix).map { it.toSet() }
+    }
+
+    fun observeDailyEntries(profileId: Long): Flow<List<DailyEntryEntity>> =
+        dailyEntryDao.observeByProfile(profileId)
+
+    suspend fun getDailyEntryContent(profileId: Long, dateIso: String): String {
+        return withContext(Dispatchers.IO) {
+            dailyEntryDao.getEntry(profileId, dateIso)?.content ?: ""
+        }
+    }
+
+    suspend fun saveDailyEntry(profileId: Long, dateIso: String, content: String) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                if (content.isEmpty()) {
+                    dailyEntryDao.deleteEntry(profileId, dateIso)
+                } else {
+                    dailyEntryDao.upsert(
+                        DailyEntryEntity(
+                            profileId = profileId,
+                            dateIso = dateIso,
+                            content = content,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Custom Pages & 3 Pinned Slots ---
+
+    fun observeCustomPages(profileId: Long): Flow<List<CustomPageEntity>> =
+        customPageDao.observeByProfile(profileId)
+
+    fun observeCustomPage(pageId: Long): Flow<CustomPageEntity?> =
+        customPageDao.observeById(pageId)
+
+    suspend fun getCustomPage(pageId: Long): CustomPageEntity? =
+        withContext(Dispatchers.IO) { customPageDao.getById(pageId) }
+
+    suspend fun createCustomPage(profileId: Long, title: String): Long {
+        val trimmed = title.trim().ifEmpty { "Untitled Page" }
+        val now = System.currentTimeMillis()
+        return withContext(Dispatchers.IO) {
+            customPageDao.insert(
+                CustomPageEntity(
+                    profileId = profileId,
+                    title = trimmed,
+                    content = "",
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+        }
+    }
+
+    suspend fun renameCustomPage(pageId: Long, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            customPageDao.updateTitle(pageId, trimmed, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun saveCustomPageContent(pageId: Long, content: String) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                customPageDao.updateContent(pageId, content, System.currentTimeMillis())
+            }
+        }
+    }
+
+    suspend fun deleteCustomPage(pageId: Long) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                customPageDao.deleteById(pageId)
+            }
+        }
+    }
+
+    /** Returns a fixed 3-element list representing slots 0, 1, and 2 (null if unpinned). */
+    fun observePinnedSlots(profileId: Long): Flow<List<CustomPageEntity?>> {
+        return pinnedSlotDao.observeByProfile(profileId).map { rows: List<PinnedSlotWithPage> ->
+            val byIndex = rows.associate { it.slot.slotIndex to it.page }
+            listOf(byIndex[0], byIndex[1], byIndex[2])
+        }
+    }
+
+    suspend fun pinPageToSlot(profileId: Long, slotIndex: Int, customPageId: Long) {
+        require(slotIndex in 0..2) { "Slot index must be 0, 1, or 2." }
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                pinnedSlotDao.upsert(
+                    PinnedSlotEntity(
+                        profileId = profileId,
+                        slotIndex = slotIndex,
+                        customPageId = customPageId,
+                    ),
+                )
+            }
+        }
+    }
+
+    // --- Hidden Secret Pages (4-dot Pattern + Keystore AES-256-GCM) ---
+
+    fun observeHasSecretPattern(profileId: Long): Flow<Boolean> =
+        secretEntryDao.observeHasPin(profileId)
+
+    suspend fun setupSecretPattern(profileId: Long, dots: List<Int>) {
+        require(PinHasher.isValidPattern(dots)) { "Pattern must connect 4 distinct dots." }
+        val hashed = PinHasher.hashPattern(dots)
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val existing = secretEntryDao.getByProfile(profileId)
+                secretEntryDao.upsert(
+                    SecretEntryEntity(
+                        profileId = profileId,
+                        pinHashBase64 = hashed.hashBase64,
+                        pinSaltBase64 = hashed.saltBase64,
+                        encryptedContentBase64 = existing?.encryptedContentBase64 ?: "",
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun resetSecretPatternAfterAccountAuth(profileId: Long, newDots: List<Int>) {
+        setupSecretPattern(profileId, newDots)
+    }
+
+    suspend fun unlockSecretPagesWithPattern(profileId: Long, dots: List<Int>): SecretPatternUnlockResult {
+        return withContext(Dispatchers.IO) {
+            val entry = secretEntryDao.getByProfile(profileId)
+                ?: return@withContext SecretPatternUnlockResult.NoPatternSet
+            if (!PinHasher.verifyPattern(dots, entry.pinSaltBase64, entry.pinHashBase64)) {
+                return@withContext SecretPatternUnlockResult.WrongPattern
+            }
+
+            // Migrate legacy single-page secret entry (if any) into unlimited secret_pages.
+            if (entry.encryptedContentBase64.isNotEmpty() && secretPageDao.getByProfile(profileId).isEmpty()) {
+                val now = System.currentTimeMillis()
+                val encryptedTitle = secretCipher.encrypt(profileId, "Secret Note")
+                database.withTransaction {
+                    secretPageDao.insert(
+                        SecretPageEntity(
+                            profileId = profileId,
+                            titleEncryptedBase64 = encryptedTitle,
+                            contentEncryptedBase64 = entry.encryptedContentBase64,
+                            createdAt = now,
+                            updatedAt = now,
+                        ),
+                    )
+                    secretEntryDao.updateEncryptedContent(profileId, "", now)
+                }
+            }
+            SecretPatternUnlockResult.Unlocked
+        }
+    }
+
+    fun observeSecretPages(profileId: Long): Flow<List<SecretPageSummary>> {
+        return secretPageDao.observeByProfile(profileId).map { entities ->
+            entities.map { entity ->
+                val title = runCatching {
+                    secretCipher.decrypt(profileId, entity.titleEncryptedBase64)
+                }.getOrDefault("Secret Page")
+                SecretPageSummary(
+                    id = entity.id,
+                    profileId = entity.profileId,
+                    title = title.ifBlank { "Untitled Secret" },
+                    createdAt = entity.createdAt,
+                    updatedAt = entity.updatedAt,
+                )
+            }
+        }
+    }
+
+    suspend fun createSecretPage(profileId: Long, title: String): Long {
+        val cleanTitle = title.trim().ifEmpty { "Secret Page" }
+        val now = System.currentTimeMillis()
+        return withContext(Dispatchers.IO) {
+            val encTitle = secretCipher.encrypt(profileId, cleanTitle)
+            secretPageDao.insert(
+                SecretPageEntity(
+                    profileId = profileId,
+                    titleEncryptedBase64 = encTitle,
+                    contentEncryptedBase64 = "",
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+        }
+    }
+
+    suspend fun getSecretPage(profileId: Long, pageId: Long): DecryptedSecretPage? {
+        return withContext(Dispatchers.IO) {
+            val entity = secretPageDao.getById(pageId) ?: return@withContext null
+            if (entity.profileId != profileId) return@withContext null
+            val title = runCatching { secretCipher.decrypt(profileId, entity.titleEncryptedBase64) }
+                .getOrDefault("Secret Page")
+            val content = runCatching { secretCipher.decrypt(profileId, entity.contentEncryptedBase64) }
+                .getOrDefault("")
+            DecryptedSecretPage(
+                id = entity.id,
+                profileId = entity.profileId,
+                title = title,
+                content = content,
+                createdAt = entity.createdAt,
+                updatedAt = entity.updatedAt,
+            )
+        }
+    }
+
+    suspend fun renameSecretPage(profileId: Long, pageId: Long, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val encTitle = secretCipher.encrypt(profileId, clean)
+            secretPageDao.updateTitle(pageId, encTitle, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun saveSecretPageContent(profileId: Long, pageId: Long, plaintext: String) {
+        withContext(Dispatchers.IO) {
+            val encContent = secretCipher.encrypt(profileId, plaintext)
+            database.withTransaction {
+                secretPageDao.updateContent(pageId, encContent, System.currentTimeMillis())
+            }
+        }
+    }
+
+    suspend fun deleteSecretPage(pageId: Long) {
+        withContext(Dispatchers.IO) {
+            secretPageDao.deleteById(pageId)
+        }
+    }
+
+    fun getSecretFailedAttempts(profileId: Long): Int =
+        preferences.getSecretFailedAttempts(profileId)
+
+    fun recordFailedSecretAttempt(profileId: Long): Int {
+        val next = preferences.getSecretFailedAttempts(profileId) + 1
+        preferences.setSecretFailedAttempts(profileId, next)
+        return next
+    }
+
+    fun resetSecretFailedAttempts(profileId: Long) {
+        preferences.setSecretFailedAttempts(profileId, 0)
+    }
+
+    /**
+     * Erases all encrypted secret pages, secret media, and the secret pattern hash
+     * for [profileId] so the user can set up a fresh 4-dot pattern offline.
+     */
+    suspend fun eraseAllSecretDataAndResetPattern(profileId: Long) {
+        withContext(Dispatchers.IO) {
+            val pages = secretPageDao.getByProfile(profileId)
+            val secretMediaFiles = pages.flatMap { entity ->
+                val raw = runCatching {
+                    secretCipher.decrypt(profileId, entity.contentEncryptedBase64)
+                }.getOrDefault("")
+                PageDocument.deserialize(raw).imageFileNames()
+            }
+            mediaStorage?.deleteSecretMediaFiles(secretMediaFiles)
+
+            database.withTransaction {
+                secretPageDao.deleteByProfile(profileId)
+                secretEntryDao.deleteByProfile(profileId)
+            }
+            runCatching { secretCipher.deleteKey(profileId) }
+            preferences.setSecretFailedAttempts(profileId, 0)
+        }
+    }
+
+    // --- Habit Tracker & Date-Bounded Goal Tracker ---
+
+    fun observeHabits(profileId: Long): Flow<List<HabitEntity>> =
+        habitDao.observeByProfile(profileId)
+
+    fun observeHabitRatingsForDate(profileId: Long, dateIso: String): Flow<Map<Long, Int>> =
+        habitDao.observeRatingsForDate(profileId, dateIso).map { list ->
+            list.associate { it.habitId to it.rating }
+        }
+
+    fun observeAllHabitRatings(profileId: Long): Flow<List<HabitRatingEntity>> =
+        habitDao.observeAllRatingsForProfile(profileId)
+
+    suspend fun createHabit(profileId: Long, title: String): Long {
+        val clean = title.trim().ifEmpty { "Habit" }
+        return withContext(Dispatchers.IO) {
+            habitDao.insert(
+                HabitEntity(
+                    profileId = profileId,
+                    title = clean,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    suspend fun renameHabit(habitId: Long, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        withContext(Dispatchers.IO) { habitDao.rename(habitId, clean) }
+    }
+
+    suspend fun deleteHabit(habitId: Long) {
+        withContext(Dispatchers.IO) { habitDao.deleteById(habitId) }
+    }
+
+    suspend fun setHabitRating(profileId: Long, habitId: Long, dateIso: String, rating: Int?) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                if (rating == null || rating !in 1..5) {
+                    habitDao.deleteRating(habitId, dateIso)
+                } else {
+                    habitDao.upsertRating(
+                        HabitRatingEntity(
+                            habitId = habitId,
+                            profileId = profileId,
+                            dateIso = dateIso,
+                            rating = rating,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun observeGoals(profileId: Long): Flow<List<GoalEntity>> =
+        goalDao.observeByProfile(profileId)
+
+    fun observeActiveGoalsForDate(profileId: Long, dateIso: String): Flow<List<GoalEntity>> =
+        goalDao.observeActiveForDate(profileId, dateIso)
+
+    fun observeGoalRatingsForDate(profileId: Long, dateIso: String): Flow<Map<Long, Int>> =
+        goalDao.observeRatingsForDate(profileId, dateIso).map { list ->
+            list.associate { it.goalId to it.rating }
+        }
+
+    fun observeAllGoalRatings(profileId: Long): Flow<List<GoalRatingEntity>> =
+        goalDao.observeAllRatingsForProfile(profileId)
+
+    suspend fun createGoal(
+        profileId: Long,
+        title: String,
+        startDateIso: String,
+        endDateIso: String,
+    ): Long {
+        val clean = title.trim().ifEmpty { "Goal" }
+        val start = minOf(startDateIso, endDateIso)
+        val end = maxOf(startDateIso, endDateIso)
+        return withContext(Dispatchers.IO) {
+            goalDao.insert(
+                GoalEntity(
+                    profileId = profileId,
+                    title = clean,
+                    startDateIso = start,
+                    endDateIso = end,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    suspend fun updateGoal(
+        goalId: Long,
+        title: String,
+        startDateIso: String,
+        endDateIso: String,
+    ) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        val start = minOf(startDateIso, endDateIso)
+        val end = maxOf(startDateIso, endDateIso)
+        withContext(Dispatchers.IO) {
+            goalDao.update(goalId, clean, start, end)
+        }
+    }
+
+    suspend fun deleteGoal(goalId: Long) {
+        withContext(Dispatchers.IO) { goalDao.deleteById(goalId) }
+    }
+
+    suspend fun setGoalRating(profileId: Long, goalId: Long, dateIso: String, rating: Int?) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                if (rating == null || rating !in 1..5) {
+                    goalDao.deleteRating(goalId, dateIso)
+                } else {
+                    goalDao.upsertRating(
+                        GoalRatingEntity(
+                            goalId = goalId,
+                            profileId = profileId,
+                            dateIso = dateIso,
+                            rating = rating,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Backup & Restore ---
+
+    suspend fun exportBackup(passphrase: String? = null): String {
+        return withContext(Dispatchers.IO) {
+            val profiles = profileDao.getAll()
+            val dailyByProfile = dailyEntryDao.getAll().groupBy { it.profileId }
+            val pagesByProfile = customPageDao.getAll().groupBy { it.profileId }
+            val pinsByProfile = pinnedSlotDao.getAll().groupBy { it.profileId }
+            val habitsByProfile = habitDao.getAll().groupBy { it.profileId }
+            val habitRatingsByHabit = habitDao.getAllRatings().groupBy { it.habitId }
+            val goalsByProfile = goalDao.getAll().groupBy { it.profileId }
+            val goalRatingsByGoal = goalDao.getAllRatings().groupBy { it.goalId }
+
+            val backupProfiles = profiles.map { profile ->
+                val pages = pagesByProfile[profile.id].orEmpty()
+                val pageIdToIndex = pages.mapIndexed { index, page -> page.id to index }.toMap()
+                val pins = pinsByProfile[profile.id].orEmpty().associateBy { it.slotIndex }
+                val slotIndices = (0..2).map { slotIdx ->
+                    pins[slotIdx]?.customPageId?.let { pageIdToIndex[it] }
+                }
+
+                BackupProfile(
+                    name = profile.name,
+                    createdAt = profile.createdAt,
+                    dailyEntries = dailyByProfile[profile.id].orEmpty().map { entry ->
+                        BackupDailyEntry(
+                            dateIso = entry.dateIso,
+                            content = entry.content,
+                            updatedAt = entry.updatedAt,
+                        )
+                    },
+                    customPages = pages.map { page ->
+                        BackupCustomPage(
+                            title = page.title,
+                            content = page.content,
+                            createdAt = page.createdAt,
+                            updatedAt = page.updatedAt,
+                        )
+                    },
+                    pinnedSlotPageIndices = slotIndices,
+                    habits = habitsByProfile[profile.id].orEmpty().map { habit ->
+                        BackupHabit(
+                            title = habit.title,
+                            createdAt = habit.createdAt,
+                            ratings = habitRatingsByHabit[habit.id].orEmpty().map { r ->
+                                BackupDayRating(r.dateIso, r.rating, r.updatedAt)
+                            },
+                        )
+                    },
+                    goals = goalsByProfile[profile.id].orEmpty().map { goal ->
+                        BackupGoal(
+                            title = goal.title,
+                            startDateIso = goal.startDateIso,
+                            endDateIso = goal.endDateIso,
+                            createdAt = goal.createdAt,
+                            ratings = goalRatingsByGoal[goal.id].orEmpty().map { r ->
+                                BackupDayRating(r.dateIso, r.rating, r.updatedAt)
+                            },
+                        )
+                    },
+                )
+            }
+
+            val mediaMap = mutableMapOf<String, String>()
+            if (mediaStorage != null) {
+                val referencedFiles = (
+                    dailyByProfile.values.flatten().map { it.content } +
+                        pagesByProfile.values.flatten().map { it.content }
+                    ).flatMap { PageDocument.deserialize(it).imageFileNames() }.distinct()
+                referencedFiles.forEach { fileName ->
+                    mediaStorage.readStandardMediaBytes(fileName)?.let { bytes ->
+                        mediaMap[fileName] = java.util.Base64.getEncoder().encodeToString(bytes)
+                    }
+                }
+            }
+
+            val payload = OliveBackup(
+                exportedAtEpochMs = System.currentTimeMillis(),
+                profiles = backupProfiles,
+                mediaBase64 = mediaMap,
+            )
+            val plainJson = json.encodeToString(OliveBackup.serializer(), payload)
+            val trimmedPass = passphrase?.trim().orEmpty()
+            if (trimmedPass.isEmpty()) {
+                plainJson
+            } else {
+                val encrypted = BackupCrypto.encrypt(plainJson, trimmedPass)
+                val envelope = OliveEncryptedBackupEnvelope(
+                    saltBase64 = encrypted.saltBase64,
+                    ivBase64 = encrypted.ivBase64,
+                    ciphertextBase64 = encrypted.ciphertextBase64,
+                )
+                json.encodeToString(OliveEncryptedBackupEnvelope.serializer(), envelope)
+            }
+        }
+    }
+
+    fun parseBackup(rawText: String, passphrase: String? = null): BackupParseResult {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) {
+            return BackupParseResult.Error("Backup file is empty.")
+        }
+
+        // Check if encrypted envelope
+        if (trimmed.contains(OliveEncryptedBackupEnvelope.FORMAT_ID)) {
+            val envelope = runCatching {
+                json.decodeFromString(OliveEncryptedBackupEnvelope.serializer(), trimmed)
+            }.getOrNull()
+            if (envelope != null && envelope.format == OliveEncryptedBackupEnvelope.FORMAT_ID) {
+                if (passphrase.isNullOrEmpty()) {
+                    return BackupParseResult.NeedsPassphrase
+                }
+                val decryptedJson = runCatching {
+                    BackupCrypto.decrypt(
+                        BackupCrypto.EncryptedPayload(
+                            saltBase64 = envelope.saltBase64,
+                            ivBase64 = envelope.ivBase64,
+                            ciphertextBase64 = envelope.ciphertextBase64,
+                        ),
+                        passphrase,
+                    )
+                }.getOrElse {
+                    return BackupParseResult.Error("Incorrect passphrase or corrupted encrypted backup.")
+                }
+                return parsePlainBackup(decryptedJson)
+            }
+        }
+
+        return parsePlainBackup(trimmed)
+    }
+
+    private fun parsePlainBackup(rawJson: String): BackupParseResult {
+        val backup = runCatching {
+            json.decodeFromString(OliveBackup.serializer(), rawJson)
+        }.getOrElse {
+            return BackupParseResult.Error("File is not a valid Olive 2027 backup.")
+        }
+
+        if (backup.app != "Olive" || backup.profiles.isEmpty()) {
+            return BackupParseResult.Error("Backup contains no Olive profiles.")
+        }
+
+        return BackupParseResult.Ready(
+            BackupPreview(
+                exportedAtEpochMs = backup.exportedAtEpochMs,
+                profileCount = backup.profiles.size,
+                dailyEntryCount = backup.profiles.sumOf { it.dailyEntries.size },
+                customPageCount = backup.profiles.sumOf { it.customPages.size },
+                backup = backup,
+            ),
+        )
+    }
+
+    /** Atomically replaces local diary profiles/entries/pages/pins from a validated backup. */
+    suspend fun restoreBackup(backup: OliveBackup) {
+        withContext(Dispatchers.IO) {
+            val previousProfiles = profileDao.getAll()
+            database.withTransaction {
+                profileDao.deleteAll()
+                var firstNewProfileId: Long? = null
+
+                for (backupProfile in backup.profiles) {
+                    val profileId = profileDao.insert(
+                        ProfileEntity(
+                            name = backupProfile.name.trim().ifEmpty { DEFAULT_PROFILE_NAME },
+                            createdAt = backupProfile.createdAt,
+                        ),
+                    )
+                    if (firstNewProfileId == null) firstNewProfileId = profileId
+
+                    for (entry in backupProfile.dailyEntries) {
+                        if (entry.content.isNotEmpty()) {
+                            dailyEntryDao.upsert(
+                                DailyEntryEntity(
+                                    profileId = profileId,
+                                    dateIso = entry.dateIso,
+                                    content = entry.content,
+                                    updatedAt = entry.updatedAt,
+                                ),
+                            )
+                        }
+                    }
+
+                    val insertedPageIds = backupProfile.customPages.map { page ->
+                        customPageDao.insert(
+                            CustomPageEntity(
+                                profileId = profileId,
+                                title = page.title.trim().ifEmpty { "Untitled Page" },
+                                content = page.content,
+                                createdAt = page.createdAt,
+                                updatedAt = page.updatedAt,
+                            ),
+                        )
+                    }
+
+                    backupProfile.pinnedSlotPageIndices.take(3).forEachIndexed { slotIndex, pageIdx ->
+                        val pageId = pageIdx?.let { insertedPageIds.getOrNull(it) }
+                        if (pageId != null) {
+                            pinnedSlotDao.upsert(
+                                PinnedSlotEntity(
+                                    profileId = profileId,
+                                    slotIndex = slotIndex,
+                                    customPageId = pageId,
+                                ),
+                            )
+                        }
+                    }
+
+                    backupProfile.habits.forEach { backupHabit ->
+                        val habitId = habitDao.insert(
+                            HabitEntity(
+                                profileId = profileId,
+                                title = backupHabit.title.trim().ifEmpty { "Habit" },
+                                createdAt = backupHabit.createdAt,
+                            ),
+                        )
+                        backupHabit.ratings.forEach { r ->
+                            if (r.rating in 1..5) {
+                                habitDao.upsertRating(
+                                    HabitRatingEntity(
+                                        habitId = habitId,
+                                        profileId = profileId,
+                                        dateIso = r.dateIso,
+                                        rating = r.rating,
+                                        updatedAt = r.updatedAt,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    backupProfile.goals.forEach { backupGoal ->
+                        val goalId = goalDao.insert(
+                            GoalEntity(
+                                profileId = profileId,
+                                title = backupGoal.title.trim().ifEmpty { "Goal" },
+                                startDateIso = backupGoal.startDateIso,
+                                endDateIso = backupGoal.endDateIso,
+                                createdAt = backupGoal.createdAt,
+                            ),
+                        )
+                        backupGoal.ratings.forEach { r ->
+                            if (r.rating in 1..5) {
+                                goalDao.upsertRating(
+                                    GoalRatingEntity(
+                                        goalId = goalId,
+                                        profileId = profileId,
+                                        dateIso = r.dateIso,
+                                        rating = r.rating,
+                                        updatedAt = r.updatedAt,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (firstNewProfileId != null) {
+                    preferences.setActiveProfileId(firstNewProfileId)
+                }
+            }
+
+            // Restore embedded standard media files and clean up old Keystore keys.
+            if (mediaStorage != null) {
+                mediaStorage.clearAllStandardMedia()
+                backup.mediaBase64.forEach { (fileName, b64) ->
+                    runCatching {
+                        val bytes = java.util.Base64.getDecoder().decode(b64)
+                        mediaStorage.writeStandardMediaBytes(fileName, bytes)
+                    }
+                }
+            }
+            previousProfiles.forEach { old ->
+                runCatching { secretCipher.deleteKey(old.id) }
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_PROFILE_NAME = "Personal"
+        val DEFAULT_CUSTOM_PAGES = listOf("Wish List", "To Buy", "To Learn")
+    }
+}

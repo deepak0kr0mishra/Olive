@@ -1,0 +1,141 @@
+package com.olive.diary.data.model
+
+import com.olive.diary.data.preferences.ThemeMode
+import com.olive.diary.ui.theme.OliveWritingFont
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RichTextLogicTest {
+    @Test
+    fun toggleAttributeOnRange_appliesAndRemovesBold() {
+        val spans = RichTextLogic.toggleAttributeOnRange(
+            spans = emptyList(),
+            textLength = 11,
+            selectionStart = 0,
+            selectionEnd = 5,
+            attribute = FormatAttribute.BOLD,
+        )
+        assertEquals(listOf(FormatSpan(0, 5, bold = true)), spans)
+
+        val toggledOff = RichTextLogic.toggleAttributeOnRange(
+            spans = spans,
+            textLength = 11,
+            selectionStart = 0,
+            selectionEnd = 5,
+            attribute = FormatAttribute.BOLD,
+        )
+        assertTrue(toggledOff.isEmpty())
+    }
+
+    @Test
+    fun adjustSpansForTextEdit_shiftsAndAppliesActiveStyle() {
+        val initial = listOf(FormatSpan(6, 11, italic = true))
+        val updated = RichTextLogic.adjustSpansForTextEdit(
+            oldText = "Hello world",
+            newText = "Hello dear world",
+            oldSpans = initial,
+            activeStyle = InlineStyle(bold = true),
+        )
+        assertEquals(
+            listOf(
+                FormatSpan(6, 11, bold = true),
+                FormatSpan(11, 16, italic = true),
+            ),
+            updated,
+        )
+    }
+
+    @Test
+    fun pageDocument_roundTripsRichBlocksAndLegacyPlainText() {
+        val doc = PageDocument(
+            paperStyle = PaperStyle.DOTTED,
+            fontId = OliveWritingFont.PALATINO.id,
+            blocks = listOf(
+                PageBlock.TextBlock(
+                    id = "t1",
+                    text = "Morning",
+                    spans = listOf(FormatSpan(0, 7, bold = true, underline = true)),
+                    alignment = TextAlignMode.CENTER,
+                ),
+                PageBlock.TableBlock(
+                    id = "tbl1",
+                    rows = listOf(listOf("Item", "Cost"), listOf("Ink", "12")),
+                ),
+                PageBlock.DividerBlock(id = "d1"),
+            ),
+        )
+        val raw = PageDocument.serialize(doc)
+        val restored = PageDocument.deserialize(raw)
+        assertEquals(doc, restored)
+
+        val legacy = PageDocument.deserialize("Plain legacy note")
+        assertEquals(PaperStyle.PLAIN, legacy.paperStyle)
+        assertEquals("Plain legacy note", (legacy.blocks.single() as PageBlock.TextBlock).text)
+    }
+
+    @Test
+    fun emptyPageDocument_serializesToEmptyString() {
+        val doc = PageDocument(
+            paperStyle = PaperStyle.RULED,
+            fontId = OliveWritingFont.TYPEWRITER.id,
+            blocks = listOf(PageBlock.TextBlock(text = "   ")),
+        )
+        assertFalse(doc.hasMeaningfulContent())
+        assertEquals("", PageDocument.serialize(doc))
+    }
+
+    @Test
+    fun fontsAndThemes_matchRequestedCounts() {
+        assertEquals(10, OliveWritingFont.entries.size)
+        assertEquals(5, ThemeMode.entries.size)
+    }
+
+    @Test
+    fun dailyHeaderAndLock_roundTripAndCountAsContent() {
+        val doc = PageDocument(
+            paperStyle = PaperStyle.RULED,
+            dayTitle = "Quiet winter walk",
+            dayRating = 5,
+            isLocked = true,
+            blocks = listOf(PageBlock.TextBlock(id = "b1", text = "")),
+        )
+        assertTrue(doc.hasMeaningfulContent())
+        val serialized = PageDocument.serialize(doc)
+        val restored = PageDocument.deserialize(serialized)
+        assertEquals("Quiet winter walk", restored.dayTitle)
+        assertEquals(5, restored.dayRating)
+        assertTrue(restored.isLocked)
+        assertEquals(PaperStyle.RULED, restored.paperStyle)
+        assertEquals(3, restored.wordCount())
+    }
+
+    @Test
+    fun tableAndImageResizeFields_roundTripCleanly() {
+        val doc = PageDocument(
+            blocks = listOf(
+                PageBlock.TableBlock(
+                    id = "t1",
+                    rows = listOf(listOf("A", "B")),
+                    widthFraction = 0.85f,
+                    rowHeightDp = 56,
+                ),
+                PageBlock.ImageBlock(
+                    id = "i1",
+                    fileName = "photo.jpg",
+                    caption = "Desk",
+                    widthFraction = 0.75f,
+                    heightDp = 300,
+                ),
+            ),
+        )
+        val restored = PageDocument.deserialize(PageDocument.serialize(doc))
+        val table = restored.blocks[0] as PageBlock.TableBlock
+        val image = restored.blocks[1] as PageBlock.ImageBlock
+        assertEquals(0.85f, table.widthFraction, 0.001f)
+        assertEquals(56, table.rowHeightDp)
+        assertEquals(0.75f, image.widthFraction, 0.001f)
+        assertEquals(300, image.heightDp)
+    }
+}

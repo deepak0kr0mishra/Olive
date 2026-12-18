@@ -1,0 +1,1232 @@
+package com.olive.diary.ui.statistics
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.olive.diary.ui.components.HairlineDivider
+import com.olive.diary.ui.components.OliveDate2027
+import com.olive.diary.ui.components.OliveIcons
+import com.olive.diary.ui.components.OliveTopBar
+import com.olive.diary.ui.components.PaperCard
+import com.olive.diary.ui.theme.LocalOlivePalette
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private enum class StatsTab(val label: String) {
+    OVERVIEW("Overview"),
+    DAYS("Days"),
+    HABITS("Habits"),
+    GOALS("Goals"),
+}
+
+@Composable
+fun StatisticsScreen(
+    viewModel: StatisticsViewModel,
+    onBack: () -> Unit,
+    onOpenDailyEntry: (String) -> Unit,
+    onOpenRatingsChart: () -> Unit,
+    onOpenHabitsGoals: () -> Unit,
+) {
+    val summary by viewModel.uiState.collectAsStateWithLifecycle()
+    val palette = LocalOlivePalette.current
+    var selectedTab by remember { mutableStateOf(StatsTab.OVERVIEW) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .navigationBarsPadding(),
+    ) {
+        OliveTopBar(
+            title = "Statistics",
+            subtitle = "Olive 2027 insights",
+            onBack = onBack,
+        )
+
+        // Segmented Tabs
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StatsTab.entries.forEach { tab ->
+                val selected = selectedTab == tab
+                val bgColor by animateColorAsState(
+                    targetValue = if (selected) palette.primary else palette.surfaceCard,
+                    animationSpec = tween(180),
+                    label = "stats_tab_bg_${tab.name}",
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (selected) palette.primary else palette.border,
+                    animationSpec = tween(180),
+                    label = "stats_tab_border_${tab.name}",
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bgColor)
+                        .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                        .clickable { selectedTab = tab }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) palette.onPrimary else palette.ink,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                val forward = targetState.ordinal >= initialState.ordinal
+                (slideInHorizontally(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    initialOffsetX = { w -> if (forward) w / 6 else -w / 6 },
+                ) + fadeIn(tween(180))) togetherWith
+                    (slideOutHorizontally(
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        targetOffsetX = { w -> if (forward) -w / 6 else w / 6 },
+                    ) + fadeOut(tween(140)))
+            },
+            label = "stats_tab_content",
+        ) { tab ->
+            when (tab) {
+                StatsTab.OVERVIEW -> OverviewTabContent(
+                    summary = summary,
+                    onOpenRatingsChart = onOpenRatingsChart,
+                    onJumpToTab = { metric ->
+                        selectedTab = when (metric) {
+                            OverviewGraphMetric.HABITS -> StatsTab.HABITS
+                            OverviewGraphMetric.GOALS -> StatsTab.GOALS
+                            OverviewGraphMetric.WRITING,
+                            OverviewGraphMetric.DAY_RATING,
+                            -> StatsTab.DAYS
+                        }
+                    },
+                )
+                StatsTab.DAYS -> DaysTabContent(
+                    summary = summary,
+                    onOpenDailyEntry = onOpenDailyEntry,
+                )
+                StatsTab.HABITS -> HabitsTabContent(
+                    summary = summary,
+                    onOpenDailyEntry = onOpenDailyEntry,
+                    onOpenHabitsGoals = onOpenHabitsGoals,
+                )
+                StatsTab.GOALS -> GoalsTabContent(
+                    summary = summary,
+                    onOpenDailyEntry = onOpenDailyEntry,
+                    onOpenHabitsGoals = onOpenHabitsGoals,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewTabContent(
+    summary: StatisticsSummary,
+    onOpenRatingsChart: () -> Unit,
+    onJumpToTab: (OverviewGraphMetric) -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    var animateIn by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { animateIn = true }
+
+    val targetFraction = (summary.daysWrittenCount / OliveDate2027.TOTAL_DAYS.toFloat()).coerceIn(0f, 1f)
+    val animatedRingFraction by animateFloatAsState(
+        targetValue = if (animateIn) targetFraction else 0f,
+        animationSpec = tween(750, easing = FastOutSlowInEasing),
+        label = "year_ring_sweep",
+    )
+    val animDaysWritten by animateIntAsState(
+        targetValue = if (animateIn) summary.daysWrittenCount else 0,
+        animationSpec = tween(600, easing = FastOutSlowInEasing),
+        label = "anim_days_written",
+    )
+    val animTotalWords by animateIntAsState(
+        targetValue = if (animateIn) summary.totalWords else 0,
+        animationSpec = tween(650, easing = FastOutSlowInEasing),
+        label = "anim_total_words",
+    )
+
+    var selectedGraphMetric by remember { mutableStateOf(OverviewGraphMetric.WRITING) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Year Progress Hero Card
+        PaperCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onJumpToTab(OverviewGraphMetric.WRITING) },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.size(94.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokePx = 7.dp.toPx()
+                        drawArc(
+                            color = palette.border,
+                            startAngle = -90f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                        )
+                        drawArc(
+                            color = palette.primary,
+                            startAngle = -90f,
+                            sweepAngle = 360f * animatedRingFraction,
+                            useCenter = false,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "$animDaysWritten",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.ink,
+                        )
+                        Text(
+                            text = "/ ${OliveDate2027.TOTAL_DAYS}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedInk,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(18.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Journal Progress",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.ink,
+                    )
+                    Text(
+                        text = "$animTotalWords total words written",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.mutedInk,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Best run: ${summary.longestWritingRun}d",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primary,
+                        )
+                        Text(
+                            text = "Locked: ${summary.lockedDaysCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedInk,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Quick Metrics Grid (tap to focus Graph Studio on that metric)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StatMetricBox(
+                title = "Avg Day",
+                value = summary.averageDayRating?.let { String.format(Locale.US, "%.1f / 5", it) } ?: "—",
+                sub = "${summary.ratedDaysCount} rated",
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { selectedGraphMetric = OverviewGraphMetric.DAY_RATING },
+            )
+            StatMetricBox(
+                title = "Habits",
+                value = summary.overallHabitAvg?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
+                sub = "${summary.habitCount} active",
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { selectedGraphMetric = OverviewGraphMetric.HABITS },
+            )
+            StatMetricBox(
+                title = "Goals",
+                value = summary.overallGoalAvg?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
+                sub = "${summary.activeGoalCount}/${summary.goalCount} live",
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { selectedGraphMetric = OverviewGraphMetric.GOALS },
+            )
+        }
+
+        // Rich Elements Summary
+        PaperCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                InlineMiniCount("Tables", summary.totalTables.toString())
+                InlineMiniCount("Images", summary.totalImages.toString())
+                InlineMiniCount("Habit Ratings", summary.totalHabitRatings.toString())
+                InlineMiniCount("Goal Ratings", summary.totalGoalRatings.toString())
+            }
+        }
+
+        // Single Unified Graphs & Trends Studio
+        OverviewGraphStudioCard(
+            summary = summary,
+            selectedMetric = selectedGraphMetric,
+            onSelectMetric = { selectedGraphMetric = it },
+            onOpenRatingsChart = onOpenRatingsChart,
+            onJumpToTab = onJumpToTab,
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun DaysTabContent(
+    summary: StatisticsSummary,
+    onOpenDailyEntry: (String) -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    var selectedMonth by remember { mutableStateOf(OliveDate2027.defaultMonth2027()) }
+    var selectedDate by remember { mutableStateOf(OliveDate2027.todayClampedTo2027()) }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Month Heatmap Grid
+        PaperCard {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val canBack = OliveDate2027.canStepMonth(selectedMonth, -1)
+                    val canForward = OliveDate2027.canStepMonth(selectedMonth, 1)
+                    IconButton(
+                        onClick = { selectedMonth = OliveDate2027.stepMonth(selectedMonth, -1) },
+                        enabled = canBack,
+                    ) {
+                        Icon(
+                            imageVector = OliveIcons.ChevronLeft,
+                            contentDescription = "Previous month",
+                            tint = if (canBack) palette.ink else palette.border,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Text(
+                        text = OliveDate2027.formatMonthYear(selectedMonth),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.ink,
+                    )
+                    IconButton(
+                        onClick = { selectedMonth = OliveDate2027.stepMonth(selectedMonth, 1) },
+                        enabled = canForward,
+                    ) {
+                        Icon(
+                            imageVector = OliveIcons.ChevronRight,
+                            contentDescription = "Next month",
+                            tint = if (canForward) palette.ink else palette.border,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                val cells = remember(selectedMonth) { OliveDate2027.monthGridCells(selectedMonth) }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    listOf("S", "M", "T", "W", "T", "F", "S").forEach { d ->
+                        Text(
+                            text = d,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedInk,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+
+                cells.chunked(7).forEach { week ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        week.forEach { date ->
+                            if (date == null) {
+                                Spacer(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1f),
+                                )
+                            } else {
+                                val detail = summary.dayDetailsByDate[date]
+                                val intensity = detail?.intensity ?: 0
+                                val isSelected = date == selectedDate
+                                val cellColor by animateColorAsState(
+                                    targetValue = when (intensity) {
+                                        4 -> palette.primary
+                                        3 -> palette.primary.copy(alpha = 0.72f)
+                                        2 -> palette.primary.copy(alpha = 0.45f)
+                                        1 -> palette.primary.copy(alpha = 0.22f)
+                                        else -> palette.background
+                                    },
+                                    animationSpec = tween(180),
+                                    label = "heat_cell_${date.dayOfMonth}",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .padding(1.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(cellColor)
+                                        .border(
+                                            width = if (isSelected) 1.5.dp else 0.5.dp,
+                                            color = if (isSelected) palette.ink else palette.border,
+                                            shape = RoundedCornerShape(6.dp),
+                                        )
+                                        .clickable { selectedDate = date },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = date.dayOfMonth.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (intensity > 0 || isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        color = if (intensity >= 3) palette.onPrimary else palette.ink,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+            }
+        }
+
+        // Selected Day Detail Card + Jump Button
+        val activeDetail = summary.dayDetailsByDate[selectedDate]
+        AnimatedContent(
+            targetState = selectedDate to activeDetail,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            label = "selected_day_detail",
+        ) { (date, detail) ->
+            PaperCard(borderColor = palette.primary.copy(alpha = 0.5f)) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = date.format(dateFmt),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.ink,
+                        )
+                        if (detail?.isLocked == true) {
+                            Icon(
+                                imageVector = OliveIcons.Lock,
+                                contentDescription = "Locked",
+                                tint = palette.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
+                    if (detail == null || !detail.hasAnyActivity) {
+                        Text(
+                            text = "Nothing written or rated on this day yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.mutedInk,
+                        )
+                    } else {
+                        if (detail.dayTitle.isNotBlank()) {
+                            Text(
+                                text = detail.dayTitle,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                color = palette.ink,
+                            )
+                        }
+                        val parts = buildList {
+                            if (detail.hasWriting) add("${detail.wordCount} words")
+                            if (detail.tableCount > 0) add("${detail.tableCount} table(s)")
+                            if (detail.imageCount > 0) add("${detail.imageCount} image(s)")
+                            detail.dayRating?.let { add("Day $it/5") }
+                            detail.habitAvgStars?.let {
+                                add(String.format(Locale.US, "Habits %.1f★", it))
+                            }
+                            detail.goalAvgStars?.let {
+                                add(String.format(Locale.US, "Goals %.1f★", it))
+                            }
+                        }
+                        Text(
+                            text = parts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedInk,
+                        )
+                    }
+
+                    Button(
+                        onClick = { onOpenDailyEntry(OliveDate2027.formatIso(date)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primary,
+                            contentColor = palette.onPrimary,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        contentPadding = PaddingValues(vertical = 10.dp),
+                    ) {
+                        Text("Open Day Page →")
+                    }
+                }
+            }
+        }
+
+        // Chronological Written / Active Days List (1-tap jump)
+        if (summary.writtenDaysList.isNotEmpty()) {
+            Text(
+                text = "All Active Days (${summary.writtenDaysList.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = palette.mutedInk,
+            )
+            PaperCard {
+                summary.writtenDaysList.forEachIndexed { idx, day ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenDailyEntry(OliveDate2027.formatIso(day.date)) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = day.date.format(dateFmt),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = palette.ink,
+                            )
+                            val subtitle = buildList {
+                                if (day.dayTitle.isNotBlank()) add(day.dayTitle)
+                                if (day.hasWriting) add("${day.wordCount} words")
+                                if (day.habitRatingsCount > 0) add("${day.habitRatingsCount} habit(s)")
+                                if (day.goalRatingsCount > 0) add("${day.goalRatingsCount} goal(s)")
+                            }.joinToString(" · ")
+                            if (subtitle.isNotEmpty()) {
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.mutedInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (day.dayRating != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = day.dayRating.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.onPrimary,
+                                )
+                            }
+                        }
+                    }
+                    if (idx < summary.writtenDaysList.lastIndex) {
+                        HairlineDivider()
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun HabitsTabContent(
+    summary: StatisticsSummary,
+    onOpenDailyEntry: (String) -> Unit,
+    onOpenHabitsGoals: () -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    var animateIn by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { animateIn = true }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (summary.habitStats.isEmpty()) {
+            PaperCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "No habits tracked yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.mutedInk,
+                    )
+                    Button(
+                        onClick = onOpenHabitsGoals,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primary,
+                            contentColor = palette.onPrimary,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                    ) {
+                        Text("Create Habits")
+                    }
+                }
+            }
+        } else {
+            // Top Habits Summary Graph Card (Comparison Bars vs Monthly Line)
+            var habitGraphMode by remember { mutableStateOf(GraphVisualMode.BARS) }
+            var selectedHabitBarIdx by remember { mutableIntStateOf(0) }
+            val defaultMonthIdx = remember {
+                OliveDate2027.ALL_MONTHS.indexOf(OliveDate2027.defaultMonth2027()).coerceAtLeast(0)
+            }
+            var selectedHabitLineIdx by remember { mutableIntStateOf(defaultMonthIdx) }
+
+            PaperCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Habits Graph",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.ink,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CompactFilterChip(
+                                label = "Compare",
+                                selected = habitGraphMode == GraphVisualMode.BARS,
+                                onClick = { habitGraphMode = GraphVisualMode.BARS },
+                                subtle = true,
+                            )
+                            CompactFilterChip(
+                                label = "Monthly Line",
+                                selected = habitGraphMode == GraphVisualMode.LINE,
+                                onClick = { habitGraphMode = GraphVisualMode.LINE },
+                                subtle = true,
+                            )
+                        }
+                    }
+
+                    if (habitGraphMode == GraphVisualMode.BARS) {
+                        val habitPoints = remember(summary.habitStats) {
+                            summary.habitStats.map { h ->
+                                GraphPoint(
+                                    shortLabel = h.title.take(6),
+                                    value = h.averageStars,
+                                    detailTitle = h.title,
+                                    detailSubtitle = h.averageStars?.let {
+                                        String.format(Locale.US, "%.1f ★ · %d day(s)", it, h.ratedDaysCount)
+                                    } ?: "No ratings yet",
+                                )
+                            }
+                        }
+                        OliveAnimatedBarGraph(
+                            points = habitPoints,
+                            maxValue = 5f,
+                            minValue = 0f,
+                            selectedIndex = selectedHabitBarIdx.coerceIn(0, (habitPoints.size - 1).coerceAtLeast(0)),
+                            onSelectIndex = { selectedHabitBarIdx = it },
+                            animateIn = animateIn,
+                            emptyMessage = "Rate habits on daily pages to plot comparison bars.",
+                        )
+                    } else {
+                        val monthlyHabitPoints = remember(summary.monthlyStats) {
+                            summary.monthlyStats.map { m ->
+                                GraphPoint(
+                                    shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
+                                    value = m.avgHabitStars,
+                                    detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
+                                    detailSubtitle = m.avgHabitStars?.let {
+                                        String.format(Locale.US, "Avg %.1f ★ · %d rating(s)", it, m.habitRatingsCount)
+                                    } ?: "No habit ratings",
+                                )
+                            }
+                        }
+                        OliveAnimatedLineGraph(
+                            points = monthlyHabitPoints,
+                            minValue = 1f,
+                            maxValue = 5f,
+                            selectedIndex = selectedHabitLineIdx.coerceIn(0, (monthlyHabitPoints.size - 1).coerceAtLeast(0)),
+                            onSelectIndex = { selectedHabitLineIdx = it },
+                            yAxisLabels = listOf("5★", "3★", "1★"),
+                            animateIn = animateIn,
+                            emptyMessage = "Rate habits on daily pages to plot monthly trend.",
+                        )
+                    }
+                }
+            }
+
+            val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
+            summary.habitStats.forEach { habit ->
+                PaperCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = habit.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = habit.averageStars?.let {
+                                    String.format(Locale.US, "%.1f ★", it)
+                                } ?: "No ratings",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.primary,
+                            )
+                        }
+
+                        // Animated 5-star progress meter
+                        val avgFrac = ((habit.averageStars ?: 0f) / 5f).coerceIn(0f, 1f)
+                        val animAvgFrac by animateFloatAsState(
+                            targetValue = if (animateIn) avgFrac else 0f,
+                            animationSpec = tween(550, easing = FastOutSlowInEasing),
+                            label = "habit_bar_${habit.habitId}",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.background)
+                                .border(0.5.dp, palette.border, RoundedCornerShape(4.dp)),
+                        ) {
+                            if (animAvgFrac > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(animAvgFrac)
+                                        .fillMaxHeight()
+                                        .background(palette.primary),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "${habit.ratedDaysCount} day(s) rated · ${habit.fiveStarCount} five-star day(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedInk,
+                        )
+
+                        if (habit.chronologicalSeries.isNotEmpty()) {
+                            OliveCompactSparklineChart(
+                                series = habit.chronologicalSeries,
+                                animateIn = animateIn,
+                            )
+                        }
+
+                        // Star distribution 5..1
+                        val total = habit.ratedDaysCount.coerceAtLeast(1)
+                        for (star in 5 downTo 1) {
+                            val c = habit.distribution[star] ?: 0
+                            AnimatedDistributionRow(
+                                label = "$star★",
+                                count = c,
+                                targetFraction = if (animateIn && c > 0) (c.toFloat() / total).coerceIn(0.03f, 1f) else 0f,
+                            )
+                        }
+
+                        if (habit.recentRatedDates.isNotEmpty()) {
+                            HairlineDivider()
+                            Text(
+                                text = "Recent days (tap to open)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedInk,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                habit.recentRatedDates.forEach { (date, stars) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.background)
+                                            .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                onOpenDailyEntry(OliveDate2027.formatIso(date))
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = "${date.format(shortFmt)} · $stars★",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.ink,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun GoalsTabContent(
+    summary: StatisticsSummary,
+    onOpenDailyEntry: (String) -> Unit,
+    onOpenHabitsGoals: () -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    var animateIn by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { animateIn = true }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (summary.goalStats.isEmpty()) {
+            PaperCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "No goals created yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.mutedInk,
+                    )
+                    Button(
+                        onClick = onOpenHabitsGoals,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primary,
+                            contentColor = palette.onPrimary,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                    ) {
+                        Text("Create Goals")
+                    }
+                }
+            }
+        } else {
+            // Top Goals Summary Graph Card (Progress Bars vs Monthly Line)
+            var goalGraphMode by remember { mutableStateOf(GraphVisualMode.BARS) }
+            var selectedGoalBarIdx by remember { mutableIntStateOf(0) }
+            val defaultMonthIdx = remember {
+                OliveDate2027.ALL_MONTHS.indexOf(OliveDate2027.defaultMonth2027()).coerceAtLeast(0)
+            }
+            var selectedGoalLineIdx by remember { mutableIntStateOf(defaultMonthIdx) }
+
+            PaperCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Goals Graph",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.ink,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CompactFilterChip(
+                                label = "Progress %",
+                                selected = goalGraphMode == GraphVisualMode.BARS,
+                                onClick = { goalGraphMode = GraphVisualMode.BARS },
+                                subtle = true,
+                            )
+                            CompactFilterChip(
+                                label = "Monthly Line",
+                                selected = goalGraphMode == GraphVisualMode.LINE,
+                                onClick = { goalGraphMode = GraphVisualMode.LINE },
+                                subtle = true,
+                            )
+                        }
+                    }
+
+                    if (goalGraphMode == GraphVisualMode.BARS) {
+                        val goalPoints = remember(summary.goalStats) {
+                            summary.goalStats.map { g ->
+                                val pct = g.coverageFraction * 100f
+                                val avgText = g.averageStars?.let {
+                                    String.format(Locale.US, " · %.1f★", it)
+                                }.orEmpty()
+                                GraphPoint(
+                                    shortLabel = g.title.take(6),
+                                    value = pct,
+                                    detailTitle = "${g.title} (${g.status.label})",
+                                    detailSubtitle = "${pct.roundToInt()}% (${g.ratedDaysCount}/${g.spanDays}d)$avgText",
+                                )
+                            }
+                        }
+                        OliveAnimatedBarGraph(
+                            points = goalPoints,
+                            maxValue = 100f,
+                            minValue = 0f,
+                            selectedIndex = selectedGoalBarIdx.coerceIn(0, (goalPoints.size - 1).coerceAtLeast(0)),
+                            onSelectIndex = { selectedGoalBarIdx = it },
+                            animateIn = animateIn,
+                            emptyMessage = "Create goals to track completion bars.",
+                        )
+                    } else {
+                        val monthlyGoalPoints = remember(summary.monthlyStats) {
+                            summary.monthlyStats.map { m ->
+                                GraphPoint(
+                                    shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
+                                    value = m.avgGoalStars,
+                                    detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
+                                    detailSubtitle = m.avgGoalStars?.let {
+                                        String.format(Locale.US, "Avg %.1f ★ · %d rating(s)", it, m.goalRatingsCount)
+                                    } ?: "No goal ratings",
+                                )
+                            }
+                        }
+                        OliveAnimatedLineGraph(
+                            points = monthlyGoalPoints,
+                            minValue = 1f,
+                            maxValue = 5f,
+                            selectedIndex = selectedGoalLineIdx.coerceIn(0, (monthlyGoalPoints.size - 1).coerceAtLeast(0)),
+                            onSelectIndex = { selectedGoalLineIdx = it },
+                            yAxisLabels = listOf("5★", "3★", "1★"),
+                            animateIn = animateIn,
+                            emptyMessage = "Rate goals on daily pages to plot monthly trend.",
+                        )
+                    }
+                }
+            }
+
+            val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
+            val fullFmt = remember { DateTimeFormatter.ofPattern("MMM d, ''yy", Locale.getDefault()) }
+            summary.goalStats.forEach { goal ->
+                PaperCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = goal.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.ink,
+                                )
+                                Text(
+                                    text = "${goal.startDate.format(fullFmt)} – ${goal.endDate.format(fullFmt)} (${goal.spanDays}d)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.mutedInk,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (goal.status == GoalStatus.ACTIVE) palette.primary
+                                        else palette.background,
+                                    )
+                                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = goal.status.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (goal.status == GoalStatus.ACTIVE) palette.onPrimary else palette.mutedInk,
+                                )
+                            }
+                        }
+
+                        // Coverage bar (rated days out of goal span)
+                        val animCov by animateFloatAsState(
+                            targetValue = if (animateIn) goal.coverageFraction else 0f,
+                            animationSpec = tween(550, easing = FastOutSlowInEasing),
+                            label = "goal_cov_${goal.goalId}",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.background)
+                                .border(0.5.dp, palette.border, RoundedCornerShape(4.dp)),
+                        ) {
+                            if (animCov > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(animCov)
+                                        .fillMaxHeight()
+                                        .background(palette.primary),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${goal.ratedDaysCount}/${goal.spanDays} days rated",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedInk,
+                            )
+                            Text(
+                                text = goal.averageStars?.let {
+                                    String.format(Locale.US, "Avg %.1f ★", it)
+                                } ?: "No ratings",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.primary,
+                            )
+                        }
+
+                        if (goal.chronologicalSeries.isNotEmpty()) {
+                            OliveCompactSparklineChart(
+                                series = goal.chronologicalSeries,
+                                animateIn = animateIn,
+                            )
+                        }
+
+                        if (goal.recentRatedDates.isNotEmpty()) {
+                            HairlineDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                goal.recentRatedDates.forEach { (date, stars) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(palette.background)
+                                            .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                onOpenDailyEntry(OliveDate2027.formatIso(date))
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = "${date.format(shortFmt)} · $stars★",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.ink,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun StatMetricBox(
+    title: String,
+    value: String,
+    sub: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOlivePalette.current
+    PaperCard(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(text = title, style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+            Text(text = value, style = MaterialTheme.typography.titleMedium, color = palette.ink, maxLines = 1)
+            Text(text = sub, style = MaterialTheme.typography.labelSmall, color = palette.primary)
+        }
+    }
+}
+
+@Composable
+private fun InlineMiniCount(
+    label: String,
+    value: String,
+) {
+    val palette = LocalOlivePalette.current
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text = value, style = MaterialTheme.typography.titleSmall, color = palette.ink)
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+    }
+}
+
+@Composable
+private fun AnimatedDistributionRow(
+    label: String,
+    count: Int,
+    targetFraction: Float,
+) {
+    val palette = LocalOlivePalette.current
+    val animFrac by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = tween(550, easing = FastOutSlowInEasing),
+        label = "dist_bar_$label",
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.ink,
+            modifier = Modifier.width(26.dp),
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(palette.background)
+                .border(0.5.dp, palette.border, RoundedCornerShape(4.dp)),
+        ) {
+            if (animFrac > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animFrac)
+                        .fillMaxHeight()
+                        .background(palette.primary),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.mutedInk,
+            modifier = Modifier.width(24.dp),
+        )
+    }
+}

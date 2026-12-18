@@ -26,6 +26,7 @@ data class BackupProfile(
     val pinnedSlotPageIndices: List<Int?>,
     val habits: List<BackupHabit> = emptyList(),
     val goals: List<BackupGoal> = emptyList(),
+    val expenses: List<BackupExpense> = emptyList(),
 )
 
 @Serializable
@@ -64,6 +65,16 @@ data class BackupDayRating(
     val dateIso: String,
     val rating: Int,
     val updatedAt: Long,
+)
+
+@Serializable
+data class BackupExpense(
+    val dateIso: String,
+    val item: String,
+    val amount: Double,
+    val note: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
 )
 
 /** Optional passphrase-encrypted envelope wrapping a serialized [OliveBackup] JSON payload. */

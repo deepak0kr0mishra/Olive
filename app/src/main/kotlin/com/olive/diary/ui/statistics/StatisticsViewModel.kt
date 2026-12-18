@@ -3,6 +3,12 @@ package com.olive.diary.ui.statistics
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.olive.diary.data.local.entity.DailyEntryEntity
+import com.olive.diary.data.local.entity.ExpenseEntity
+import com.olive.diary.data.local.entity.GoalEntity
+import com.olive.diary.data.local.entity.GoalRatingEntity
+import com.olive.diary.data.local.entity.HabitEntity
+import com.olive.diary.data.local.entity.HabitRatingEntity
 import com.olive.diary.data.repository.OliveRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
@@ -26,13 +32,27 @@ class StatisticsViewModel(
         profileIdFlow.flatMapLatest { repository.observeAllHabitRatings(it) },
         profileIdFlow.flatMapLatest { repository.observeGoals(it) },
         profileIdFlow.flatMapLatest { repository.observeAllGoalRatings(it) },
-    ) { entries, habits, habitRatings, goals, goalRatings ->
+        profileIdFlow.flatMapLatest { repository.observeAllExpenses(it) },
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val entries = values[0] as List<DailyEntryEntity>
+        @Suppress("UNCHECKED_CAST")
+        val habits = values[1] as List<HabitEntity>
+        @Suppress("UNCHECKED_CAST")
+        val habitRatings = values[2] as List<HabitRatingEntity>
+        @Suppress("UNCHECKED_CAST")
+        val goals = values[3] as List<GoalEntity>
+        @Suppress("UNCHECKED_CAST")
+        val goalRatings = values[4] as List<GoalRatingEntity>
+        @Suppress("UNCHECKED_CAST")
+        val expenses = values[5] as List<ExpenseEntity>
         StatisticsCalculator.compute(
             dailyEntries = entries,
             habits = habits,
             habitRatings = habitRatings,
             goals = goals,
             goalRatings = goalRatings,
+            expenses = expenses,
         )
     }.stateIn(
         scope = viewModelScope,

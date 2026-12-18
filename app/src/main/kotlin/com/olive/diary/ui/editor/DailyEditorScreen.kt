@@ -8,24 +8,31 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,17 +46,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.olive.diary.data.local.entity.ExpenseEntity
 import com.olive.diary.ui.components.AnimatedStarRatingRow
 import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveDate2027
 import com.olive.diary.ui.components.OliveIcons
 import com.olive.diary.ui.components.OliveTopBar
+import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.components.RichPaperEditorBody
 import com.olive.diary.ui.components.SaveStatusLabel
 import com.olive.diary.ui.theme.LocalOlivePalette
@@ -66,6 +76,7 @@ fun DailyEditorScreen(
     val palette = LocalOlivePalette.current
     var showLockWarningDialog by remember { mutableStateOf(false) }
     var trackersExpanded by remember { mutableStateOf(true) }
+    var expensesExpanded by remember { mutableStateOf(false) }
 
     val navigateBack = {
         viewModel.flushSave()
@@ -100,6 +111,38 @@ fun DailyEditorScreen(
             },
             onBack = navigateBack,
             actions = {
+                if (!state.isLoading) {
+                    val hasExpenses = state.expenses.isNotEmpty()
+                    val expensePillLabel = if (hasExpenses) {
+                        "Expenses · ${formatExpenseAmount(state.dailyExpenseTotal)}"
+                    } else {
+                        "+ Expenses"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                if (expensesExpanded) palette.primary else palette.surfaceCard,
+                            )
+                            .border(
+                                1.dp,
+                                if (expensesExpanded || hasExpenses) palette.primary else palette.border,
+                                RoundedCornerShape(14.dp),
+                            )
+                            .clickable { expensesExpanded = !expensesExpanded }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = expensePillLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = if (expensesExpanded) palette.onPrimary else palette.ink,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 SaveStatusLabel(status = state.saveStatus)
                 if (!state.isLoading) {
                     if (isLocked) {
@@ -133,6 +176,21 @@ fun DailyEditorScreen(
                 Text(text = "Opening page…", color = palette.mutedInk)
             }
         } else {
+            AnimatedVisibility(
+                visible = expensesExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                DailyExpensesCard(
+                    expenses = state.expenses,
+                    totalAmount = state.dailyExpenseTotal,
+                    readOnly = isLocked,
+                    onAddExpense = viewModel::addExpense,
+                    onUpdateExpense = viewModel::updateExpense,
+                    onDeleteExpense = viewModel::deleteExpense,
+                    onClose = { expensesExpanded = false },
+                )
+            }
             RichPaperEditorBody(
                 document = state.document,
                 onDocumentChange = viewModel::onDocumentChange,
@@ -365,5 +423,237 @@ private fun DailyTrackersSection(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DailyExpensesCard(
+    expenses: List<ExpenseEntity>,
+    totalAmount: Double,
+    readOnly: Boolean,
+    onAddExpense: (item: String, amount: Double, note: String) -> Unit,
+    onUpdateExpense: (expenseId: Long, item: String, amount: Double, note: String) -> Unit,
+    onDeleteExpense: (expenseId: Long) -> Unit,
+    onClose: () -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    var itemText by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
+    var noteText by remember { mutableStateOf("") }
+    var editingId by remember { mutableStateOf<Long?>(null) }
+
+    val parsedAmount = amountText.trim().toDoubleOrNull()
+    val canSubmit = !readOnly && itemText.trim().isNotEmpty() && parsedAmount != null && parsedAmount > 0.0
+
+    fun resetForm() {
+        itemText = ""
+        amountText = ""
+        noteText = ""
+        editingId = null
+    }
+
+    PaperCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        cornerRadius = 12.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = "Daily Expenses",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                    )
+                    Text(
+                        text = "${expenses.size} item(s) · Total ${formatExpenseAmount(totalAmount)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primary,
+                    )
+                }
+                Text(
+                    text = "Done",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.mutedInk,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onClose)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+
+            if (!readOnly) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = itemText,
+                        onValueChange = { itemText = it },
+                        singleLine = true,
+                        label = { Text("Item") },
+                        placeholder = { Text("Coffee, Lunch…") },
+                        modifier = Modifier.weight(1.3f),
+                    )
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isDigit() || it == '.' }
+                            if (filtered.count { it == '.' } <= 1) {
+                                amountText = filtered
+                            }
+                        },
+                        singleLine = true,
+                        label = { Text("Amount") },
+                        placeholder = { Text("0.00") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(0.9f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { noteText = it },
+                        singleLine = true,
+                        label = { Text("Note (optional)") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (editingId != null) {
+                        TextButton(onClick = ::resetForm) {
+                            Text("Cancel", color = palette.mutedInk)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val amt = parsedAmount ?: return@Button
+                            val currentEditId = editingId
+                            if (currentEditId == null) {
+                                onAddExpense(itemText, amt, noteText)
+                            } else {
+                                onUpdateExpense(currentEditId, itemText, amt, noteText)
+                            }
+                            resetForm()
+                        },
+                        enabled = canSubmit,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primary,
+                            contentColor = palette.onPrimary,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        Text(if (editingId == null) "+ Add" else "Save")
+                    }
+                }
+            }
+
+            if (expenses.isEmpty()) {
+                Text(
+                    text = "No expenses logged for this day yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedInk,
+                )
+            } else {
+                HairlineDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 190.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    expenses.forEach { expense ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.background)
+                                .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                                .clickable(enabled = !readOnly) {
+                                    editingId = expense.id
+                                    itemText = expense.item
+                                    amountText = formatExpenseAmountRaw(expense.amount)
+                                    noteText = expense.note
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = expense.item,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (expense.note.isNotBlank()) {
+                                    Text(
+                                        text = expense.note,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = formatExpenseAmount(expense.amount),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.primary,
+                            )
+                            if (!readOnly) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                IconButton(
+                                    onClick = {
+                                        if (editingId == expense.id) resetForm()
+                                        onDeleteExpense(expense.id)
+                                    },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = OliveIcons.Trash,
+                                        contentDescription = "Delete expense",
+                                        tint = palette.mutedInk,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatExpenseAmount(amount: Double): String {
+    return if (amount % 1.0 == 0.0) {
+        String.format(Locale.getDefault(), "%,.0f", amount)
+    } else {
+        String.format(Locale.getDefault(), "%,.2f", amount)
+    }
+}
+
+private fun formatExpenseAmountRaw(amount: Double): String {
+    return if (amount % 1.0 == 0.0) {
+        amount.toLong().toString()
+    } else {
+        String.format(Locale.US, "%.2f", amount)
     }
 }

@@ -1,6 +1,7 @@
 package com.olive.diary.ui.statistics
 
 import com.olive.diary.data.local.entity.DailyEntryEntity
+import com.olive.diary.data.local.entity.ExpenseEntity
 import com.olive.diary.data.local.entity.GoalEntity
 import com.olive.diary.data.local.entity.GoalRatingEntity
 import com.olive.diary.data.local.entity.HabitEntity
@@ -50,6 +51,11 @@ class StatisticsCalculatorTest {
         val goalRatings = listOf(
             GoalRatingEntity(20, 1, "2027-01-10", 4, 100L),
         )
+        val expenses = listOf(
+            ExpenseEntity(1, 1, "2027-01-10", "Coffee", 120.0, "Morning café", 100L, 100L),
+            ExpenseEntity(2, 1, "2027-01-10", "Notebook", 330.0, "", 101L, 101L),
+            ExpenseEntity(3, 1, "2027-01-18", "coffee", 80.0, "Afternoon", 200L, 200L),
+        )
 
         val summary = StatisticsCalculator.compute(
             dailyEntries = entries,
@@ -57,6 +63,7 @@ class StatisticsCalculatorTest {
             habitRatings = habitRatings,
             goals = goals,
             goalRatings = goalRatings,
+            expenses = expenses,
             today2027 = LocalDate.of(2027, 1, 12),
         )
 
@@ -66,7 +73,7 @@ class StatisticsCalculatorTest {
         assertEquals(2, summary.longestWritingRun) // Jan 10 & Jan 11
         assertEquals(2, summary.ratedDaysCount)
         assertEquals(4.0f, summary.averageDayRating!!, 0.01f)
-        assertEquals(4, summary.writtenDaysList.size) // Jan 10, 11, 12 (habit rating), 15
+        assertEquals(5, summary.writtenDaysList.size) // Jan 10, 11, 12 (habit rating), 15, 18 (expense)
 
         val day10 = summary.dayDetailsByDate[LocalDate.of(2027, 1, 10)]!!
         assertTrue(day10.hasWriting)
@@ -106,5 +113,21 @@ class StatisticsCalculatorTest {
         assertEquals(1, summary.habitRatingDistribution[5])
         assertEquals(1, summary.habitRatingDistribution[4])
         assertEquals(1, summary.goalRatingDistribution[4])
+
+        // Expense analytics assertions
+        assertEquals(530.0, summary.totalExpensesAmount, 0.01)
+        assertEquals(3, summary.totalExpenseEntries)
+        assertEquals(2, summary.expenseDaysCount)
+        assertEquals(265.0, summary.avgSpendPerExpenseDay!!, 0.01)
+        assertEquals(LocalDate.of(2027, 1, 10), summary.highestSpendDay?.date)
+        assertEquals(450.0, summary.highestSpendDay?.totalAmount!!, 0.01)
+        assertEquals(530.0, janStat.expenseTotal, 0.01)
+        assertEquals(3, janStat.expenseCount)
+        assertEquals(2, summary.topExpenseItems.size)
+        assertEquals("Notebook", summary.topExpenseItems[0].itemName)
+        assertEquals(330.0, summary.topExpenseItems[0].totalAmount, 0.01)
+        assertEquals("Coffee", summary.topExpenseItems[1].itemName)
+        assertEquals(200.0, summary.topExpenseItems[1].totalAmount, 0.01)
+        assertEquals(2, summary.topExpenseItems[1].entryCount)
     }
 }

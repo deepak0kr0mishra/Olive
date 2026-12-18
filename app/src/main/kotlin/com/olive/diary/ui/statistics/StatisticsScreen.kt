@@ -1,5 +1,6 @@
 package com.olive.diary.ui.statistics
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -48,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +79,7 @@ private enum class StatsTab(val label: String) {
     DAYS("Days"),
     HABITS("Habits"),
     GOALS("Goals"),
+    EXPENSES("Spend"),
 }
 
 @Composable
@@ -89,7 +92,11 @@ fun StatisticsScreen(
 ) {
     val summary by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = LocalOlivePalette.current
-    var selectedTab by remember { mutableStateOf(StatsTab.OVERVIEW) }
+    var selectedTab by rememberSaveable { mutableStateOf(StatsTab.OVERVIEW) }
+
+    BackHandler(enabled = selectedTab != StatsTab.OVERVIEW) {
+        selectedTab = StatsTab.OVERVIEW
+    }
 
     Column(
         modifier = Modifier
@@ -134,7 +141,7 @@ fun StatisticsScreen(
                 ) {
                     Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         color = if (selected) palette.onPrimary else palette.ink,
                         maxLines = 1,
                     )
@@ -165,6 +172,7 @@ fun StatisticsScreen(
                         selectedTab = when (metric) {
                             OverviewGraphMetric.HABITS -> StatsTab.HABITS
                             OverviewGraphMetric.GOALS -> StatsTab.GOALS
+                            OverviewGraphMetric.EXPENSES -> StatsTab.EXPENSES
                             OverviewGraphMetric.WRITING,
                             OverviewGraphMetric.DAY_RATING,
                             -> StatsTab.DAYS
@@ -184,6 +192,10 @@ fun StatisticsScreen(
                     summary = summary,
                     onOpenDailyEntry = onOpenDailyEntry,
                     onOpenHabitsGoals = onOpenHabitsGoals,
+                )
+                StatsTab.EXPENSES -> ExpensesTabContent(
+                    summary = summary,
+                    onOpenDailyEntry = onOpenDailyEntry,
                 )
             }
         }
@@ -304,35 +316,50 @@ private fun OverviewTabContent(
             }
         }
 
-        // Quick Metrics Grid (tap to focus Graph Studio on that metric)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            StatMetricBox(
-                title = "Avg Day",
-                value = summary.averageDayRating?.let { String.format(Locale.US, "%.1f / 5", it) } ?: "—",
-                sub = "${summary.ratedDaysCount} rated",
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { selectedGraphMetric = OverviewGraphMetric.DAY_RATING },
-            )
-            StatMetricBox(
-                title = "Habits",
-                value = summary.overallHabitAvg?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
-                sub = "${summary.habitCount} active",
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { selectedGraphMetric = OverviewGraphMetric.HABITS },
-            )
-            StatMetricBox(
-                title = "Goals",
-                value = summary.overallGoalAvg?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
-                sub = "${summary.activeGoalCount}/${summary.goalCount} live",
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { selectedGraphMetric = OverviewGraphMetric.GOALS },
-            )
+        // Quick Metrics Grid (2x2; tap to focus Graph Studio on that metric)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                StatMetricBox(
+                    title = "Avg Day",
+                    value = summary.averageDayRating?.let { String.format(Locale.US, "%.1f / 5", it) } ?: "—",
+                    sub = "${summary.ratedDaysCount} rated",
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { selectedGraphMetric = OverviewGraphMetric.DAY_RATING },
+                )
+                StatMetricBox(
+                    title = "Habits",
+                    value = summary.overallHabitAvg?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
+                    sub = "${summary.habitCount} active",
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { selectedGraphMetric = OverviewGraphMetric.HABITS },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                StatMetricBox(
+                    title = "Goals",
+                    value = summary.overallGoalAvg?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
+                    sub = "${summary.activeGoalCount}/${summary.goalCount} live",
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { selectedGraphMetric = OverviewGraphMetric.GOALS },
+                )
+                StatMetricBox(
+                    title = "Expenses",
+                    value = if (summary.totalExpenseEntries > 0) formatStatAmount(summary.totalExpensesAmount) else "—",
+                    sub = "${summary.totalExpenseEntries} item(s)",
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { selectedGraphMetric = OverviewGraphMetric.EXPENSES },
+                )
+            }
         }
 
         // Rich Elements Summary
@@ -549,6 +576,9 @@ private fun DaysTabContent(
                             detail.goalAvgStars?.let {
                                 add(String.format(Locale.US, "Goals %.1f★", it))
                             }
+                            if (detail.expenseCount > 0) {
+                                add("Spend ${formatStatAmount(detail.expenseTotal)}")
+                            }
                         }
                         Text(
                             text = parts.joinToString(" · "),
@@ -601,6 +631,7 @@ private fun DaysTabContent(
                                 if (day.hasWriting) add("${day.wordCount} words")
                                 if (day.habitRatingsCount > 0) add("${day.habitRatingsCount} habit(s)")
                                 if (day.goalRatingsCount > 0) add("${day.goalRatingsCount} goal(s)")
+                                if (day.expenseCount > 0) add("Spend ${formatStatAmount(day.expenseTotal)}")
                             }.joinToString(" · ")
                             if (subtitle.isNotEmpty()) {
                                 Text(
@@ -1140,6 +1171,266 @@ private fun GoalsTabContent(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun ExpensesTabContent(
+    summary: StatisticsSummary,
+    onOpenDailyEntry: (String) -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    var animateIn by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { animateIn = true }
+
+    var graphMode by remember { mutableStateOf(GraphVisualMode.BARS) }
+    val defaultMonthIdx = remember {
+        OliveDate2027.ALL_MONTHS.indexOf(OliveDate2027.defaultMonth2027()).coerceAtLeast(0)
+    }
+    var selectedMonthIdx by remember { mutableIntStateOf(defaultMonthIdx) }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, ''yy", Locale.getDefault()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Expense Summary Metrics
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StatMetricBox(
+                title = "Total Spend",
+                value = formatStatAmount(summary.totalExpensesAmount),
+                sub = "${summary.totalExpenseEntries} item(s)",
+                modifier = Modifier.weight(1f),
+            )
+            StatMetricBox(
+                title = "Avg / Active Day",
+                value = summary.avgSpendPerExpenseDay?.let { formatStatAmount(it) } ?: "—",
+                sub = "${summary.expenseDaysCount} day(s)",
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        summary.highestSpendDay?.let { peak ->
+            PaperCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenDailyEntry(OliveDate2027.formatIso(peak.date)) },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "Highest Spend Day",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.mutedInk,
+                        )
+                        Text(
+                            text = peak.date.format(dateFmt),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.ink,
+                        )
+                    }
+                    Text(
+                        text = "${formatStatAmount(peak.totalAmount)} →",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.primary,
+                    )
+                }
+            }
+        }
+
+        // Expense Graph Card (Monthly Bars / Trend Line / Top Items)
+        PaperCard {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Expense Analysis",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CompactFilterChip(
+                            label = "Bars",
+                            selected = graphMode == GraphVisualMode.BARS,
+                            onClick = { graphMode = GraphVisualMode.BARS },
+                            subtle = true,
+                        )
+                        CompactFilterChip(
+                            label = "Line",
+                            selected = graphMode == GraphVisualMode.LINE,
+                            onClick = { graphMode = GraphVisualMode.LINE },
+                            subtle = true,
+                        )
+                        CompactFilterChip(
+                            label = "Items",
+                            selected = graphMode == GraphVisualMode.BREAKDOWN,
+                            onClick = { graphMode = GraphVisualMode.BREAKDOWN },
+                            subtle = true,
+                        )
+                    }
+                }
+
+                val monthlyPoints = remember(summary.monthlyStats) {
+                    summary.monthlyStats.map { m ->
+                        GraphPoint(
+                            shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
+                            value = if (m.expenseCount > 0) m.expenseTotal.toFloat() else null,
+                            detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
+                            detailSubtitle = if (m.expenseCount > 0) {
+                                "${formatStatAmount(m.expenseTotal)} · ${m.expenseCount} item(s)"
+                            } else {
+                                "No expenses"
+                            },
+                        )
+                    }
+                }
+                val maxMonthlySpend = (monthlyPoints.mapNotNull { it.value }.maxOrNull() ?: 1f).coerceAtLeast(1f)
+
+                when (graphMode) {
+                    GraphVisualMode.BARS -> OliveAnimatedBarGraph(
+                        points = monthlyPoints,
+                        maxValue = maxMonthlySpend,
+                        minValue = 0f,
+                        selectedIndex = selectedMonthIdx.coerceIn(0, (monthlyPoints.size - 1).coerceAtLeast(0)),
+                        onSelectIndex = { selectedMonthIdx = it },
+                        animateIn = animateIn,
+                        emptyMessage = "Add expenses from any daily page to see monthly bars.",
+                    )
+
+                    GraphVisualMode.LINE -> OliveAnimatedLineGraph(
+                        points = monthlyPoints,
+                        minValue = 0f,
+                        maxValue = maxMonthlySpend,
+                        selectedIndex = selectedMonthIdx.coerceIn(0, (monthlyPoints.size - 1).coerceAtLeast(0)),
+                        onSelectIndex = { selectedMonthIdx = it },
+                        yAxisLabels = listOf(
+                            formatStatAmount(maxMonthlySpend.toDouble()),
+                            formatStatAmount((maxMonthlySpend / 2f).toDouble()),
+                            "0",
+                        ),
+                        animateIn = animateIn,
+                        emptyMessage = "Add expenses from any daily page to see spend trend.",
+                    )
+
+                    GraphVisualMode.BREAKDOWN -> {
+                        if (summary.topExpenseItems.isEmpty()) {
+                            Text(
+                                text = "No expense items recorded yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedInk,
+                            )
+                        } else {
+                            val topItems = summary.topExpenseItems.take(10)
+                            val maxItemTotal = (topItems.maxOfOrNull { it.totalAmount } ?: 1.0).coerceAtLeast(1.0)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                topItems.forEach { item ->
+                                    OliveLabeledBarRow(
+                                        label = item.itemName,
+                                        valueText = "${formatStatAmount(item.totalAmount)} (${item.entryCount}x)",
+                                        fraction = (item.totalAmount / maxItemTotal).toFloat().coerceIn(0f, 1f),
+                                        animateIn = animateIn,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Daily Expense Entries Log (tap day to open Daily Page)
+        if (summary.expenseDaysList.isEmpty()) {
+            PaperCard {
+                Text(
+                    text = "Open any day page and tap \"+ Expenses\" at the top to log items, amounts, and notes.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.mutedInk,
+                    modifier = Modifier.padding(18.dp),
+                )
+            }
+        } else {
+            Text(
+                text = "Daily Expense Log (${summary.expenseDaysList.size} day(s))",
+                style = MaterialTheme.typography.titleSmall,
+                color = palette.mutedInk,
+            )
+            summary.expenseDaysList.forEach { day ->
+                PaperCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenDailyEntry(OliveDate2027.formatIso(day.date)) },
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = day.date.format(dateFmt),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.ink,
+                            )
+                            Text(
+                                text = formatStatAmount(day.totalAmount),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.primary,
+                            )
+                        }
+                        HairlineDivider()
+                        day.entries.forEach { exp ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = exp.item,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.ink,
+                                    )
+                                    if (exp.note.isNotBlank()) {
+                                        Text(
+                                            text = exp.note,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedInk,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = formatStatAmount(exp.amount),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.mutedInk,
+                                )
                             }
                         }
                     }

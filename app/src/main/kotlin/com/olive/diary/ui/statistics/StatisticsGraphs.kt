@@ -58,9 +58,10 @@ import kotlin.math.roundToInt
 
 enum class OverviewGraphMetric(val label: String) {
     WRITING("Writing"),
-    DAY_RATING("Day Rating"),
+    DAY_RATING("Day"),
     HABITS("Habits"),
     GOALS("Goals"),
+    EXPENSES("Spend"),
 }
 
 enum class GraphVisualMode(val label: String) {
@@ -124,6 +125,7 @@ fun OverviewGraphStudioCard(
                     OverviewGraphMetric.DAY_RATING -> "Full Chart →"
                     OverviewGraphMetric.HABITS -> "Habits →"
                     OverviewGraphMetric.GOALS -> "Goals →"
+                    OverviewGraphMetric.EXPENSES -> "Expenses →"
                 }
                 Text(
                     text = actionLabel,
@@ -181,7 +183,9 @@ fun OverviewGraphStudioCard(
                 label = "overview_graph_content",
             ) { (metric, mode) ->
                 val points = remember(summary, metric) { buildMonthlyPoints(summary, metric) }
-                val isRatingScale = metric != OverviewGraphMetric.WRITING
+                val isRatingScale = metric == OverviewGraphMetric.DAY_RATING ||
+                    metric == OverviewGraphMetric.HABITS ||
+                    metric == OverviewGraphMetric.GOALS
                 val maxVal = if (isRatingScale) 5f else {
                     (points.mapNotNull { it.value }.maxOrNull() ?: 1f).coerceAtLeast(1f)
                 }
@@ -263,6 +267,16 @@ private fun buildMonthlyPoints(
             detailSubtitle = stat.avgGoalStars?.let {
                 String.format(Locale.US, "Avg %.1f ★ · %d rating(s)", it, stat.goalRatingsCount)
             } ?: "No goal ratings",
+        )
+        OverviewGraphMetric.EXPENSES -> GraphPoint(
+            shortLabel = short,
+            value = if (stat.expenseCount > 0) stat.expenseTotal.toFloat() else null,
+            detailTitle = ymLabel,
+            detailSubtitle = if (stat.expenseCount > 0) {
+                "${formatStatAmount(stat.expenseTotal)} · ${stat.expenseCount} item(s)"
+            } else {
+                "No expenses"
+            },
         )
     }
 }
@@ -368,7 +382,41 @@ private fun MetricBreakdownView(
                     }
                 }
             }
+
+            OverviewGraphMetric.EXPENSES -> {
+                Text(
+                    text = "Top Expense Items",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.ink,
+                )
+                if (summary.topExpenseItems.isEmpty()) {
+                    Text(
+                        text = "No expenses logged yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedInk,
+                    )
+                } else {
+                    val top = summary.topExpenseItems.take(8)
+                    val maxItem = (top.maxOfOrNull { it.totalAmount } ?: 1.0).coerceAtLeast(1.0)
+                    top.forEach { itemStat ->
+                        OliveLabeledBarRow(
+                            label = itemStat.itemName,
+                            valueText = "${formatStatAmount(itemStat.totalAmount)} (${itemStat.entryCount}x)",
+                            fraction = (itemStat.totalAmount / maxItem).toFloat().coerceIn(0f, 1f),
+                            animateIn = animateIn,
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+fun formatStatAmount(amount: Double): String {
+    return if (amount % 1.0 == 0.0) {
+        String.format(Locale.getDefault(), "%,.0f", amount)
+    } else {
+        String.format(Locale.getDefault(), "%,.2f", amount)
     }
 }
 

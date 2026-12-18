@@ -8,6 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.olive.diary.data.local.dao.CustomPageDao
 import com.olive.diary.data.local.dao.DailyEntryDao
+import com.olive.diary.data.local.dao.ExpenseDao
 import com.olive.diary.data.local.dao.GoalDao
 import com.olive.diary.data.local.dao.HabitDao
 import com.olive.diary.data.local.dao.PinnedSlotDao
@@ -16,6 +17,7 @@ import com.olive.diary.data.local.dao.SecretEntryDao
 import com.olive.diary.data.local.dao.SecretPageDao
 import com.olive.diary.data.local.entity.CustomPageEntity
 import com.olive.diary.data.local.entity.DailyEntryEntity
+import com.olive.diary.data.local.entity.ExpenseEntity
 import com.olive.diary.data.local.entity.GoalEntity
 import com.olive.diary.data.local.entity.GoalRatingEntity
 import com.olive.diary.data.local.entity.HabitEntity
@@ -38,8 +40,9 @@ import com.olive.diary.data.local.entity.SecretPageEntity
         HabitRatingEntity::class,
         GoalEntity::class,
         GoalRatingEntity::class,
+        ExpenseEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class OliveDatabase : RoomDatabase() {
@@ -51,6 +54,7 @@ abstract class OliveDatabase : RoomDatabase() {
     abstract fun secretPageDao(): SecretPageDao
     abstract fun habitDao(): HabitDao
     abstract fun goalDao(): GoalDao
+    abstract fun expenseDao(): ExpenseDao
 
     companion object {
         private const val DATABASE_NAME = "olive_2027.db"
@@ -153,13 +157,36 @@ abstract class OliveDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS expenses (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        profile_id INTEGER NOT NULL,
+                        date_iso TEXT NOT NULL,
+                        item TEXT NOT NULL,
+                        amount REAL NOT NULL,
+                        note TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        FOREIGN KEY(profile_id) REFERENCES profiles(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_expenses_profile_id_date_iso ON expenses(profile_id, date_iso)",
+                )
+            }
+        }
+
         fun build(context: Context): OliveDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 OliveDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .build()
         }

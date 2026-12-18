@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.olive.diary.data.backup.BackupCustomPage
 import com.olive.diary.data.backup.BackupDailyEntry
 import com.olive.diary.data.backup.BackupDayRating
+import com.olive.diary.data.backup.BackupExpense
 import com.olive.diary.data.backup.BackupGoal
 import com.olive.diary.data.backup.BackupHabit
 import com.olive.diary.data.backup.BackupParseResult
@@ -15,6 +16,7 @@ import com.olive.diary.data.local.OliveDatabase
 import com.olive.diary.data.local.dao.PinnedSlotWithPage
 import com.olive.diary.data.local.entity.CustomPageEntity
 import com.olive.diary.data.local.entity.DailyEntryEntity
+import com.olive.diary.data.local.entity.ExpenseEntity
 import com.olive.diary.data.local.entity.GoalEntity
 import com.olive.diary.data.local.entity.GoalRatingEntity
 import com.olive.diary.data.local.entity.HabitEntity
@@ -81,6 +83,7 @@ class OliveRepository(
     private val secretPageDao = database.secretPageDao()
     private val habitDao = database.habitDao()
     private val goalDao = database.goalDao()
+    private val expenseDao = database.expenseDao()
 
     private val initMutex = Mutex()
     private val json = Json {
@@ -596,6 +599,68 @@ class OliveRepository(
         }
     }
 
+    // --- Daily Expenses ---
+
+    fun observeExpensesForDate(profileId: Long, dateIso: String): Flow<List<ExpenseEntity>> =
+        expenseDao.observeForDate(profileId, dateIso)
+
+    fun observeAllExpenses(profileId: Long): Flow<List<ExpenseEntity>> =
+        expenseDao.observeByProfile(profileId)
+
+    suspend fun addExpense(
+        profileId: Long,
+        dateIso: String,
+        item: String,
+        amount: Double,
+        note: String,
+    ): Long {
+        val cleanItem = item.trim().ifEmpty { "Expense" }
+        val cleanNote = note.trim()
+        val safeAmount = amount.coerceAtLeast(0.0)
+        val now = System.currentTimeMillis()
+        return withContext(Dispatchers.IO) {
+            expenseDao.insert(
+                ExpenseEntity(
+                    profileId = profileId,
+                    dateIso = dateIso,
+                    item = cleanItem,
+                    amount = safeAmount,
+                    note = cleanNote,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+        }
+    }
+
+    suspend fun updateExpense(
+        profileId: Long,
+        expenseId: Long,
+        item: String,
+        amount: Double,
+        note: String,
+    ) {
+        val cleanItem = item.trim().ifEmpty { "Expense" }
+        val cleanNote = note.trim()
+        val safeAmount = amount.coerceAtLeast(0.0)
+        withContext(Dispatchers.IO) {
+            expenseDao.update(
+                expenseId = expenseId,
+                profileId = profileId,
+                item = cleanItem,
+                amount = safeAmount,
+                note = cleanNote,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    suspend fun deleteExpense(profileId: Long, expenseId: Long) {
+        withContext(Dispatchers.IO) {
+            expenseDao.deleteById(expenseId, profileId)
+        }
+    }
+
     // --- Backup & Restore ---
 
     suspend fun exportBackup(passphrase: String? = null): String {
@@ -608,6 +673,7 @@ class OliveRepository(
             val habitRatingsByHabit = habitDao.getAllRatings().groupBy { it.habitId }
             val goalsByProfile = goalDao.getAll().groupBy { it.profileId }
             val goalRatingsByGoal = goalDao.getAllRatings().groupBy { it.goalId }
+            val expensesByProfile = expenseDao.getAll().groupBy { it.profileId }
 
             val backupProfiles = profiles.map { profile ->
                 val pages = pagesByProfile[profile.id].orEmpty()
@@ -654,6 +720,16 @@ class OliveRepository(
                             ratings = goalRatingsByGoal[goal.id].orEmpty().map { r ->
                                 BackupDayRating(r.dateIso, r.rating, r.updatedAt)
                             },
+                        )
+                    },
+                    expenses = expensesByProfile[profile.id].orEmpty().map { exp ->
+                        BackupExpense(
+                            dateIso = exp.dateIso,
+                            item = exp.item,
+                            amount = exp.amount,
+                            note = exp.note,
+                            createdAt = exp.createdAt,
+                            updatedAt = exp.updatedAt,
                         )
                     },
                 )
@@ -850,6 +926,20 @@ class OliveRepository(
                                 )
                             }
                         }
+                    }
+
+                    backupProfile.expenses.forEach { exp ->
+                        expenseDao.insert(
+                            ExpenseEntity(
+                                profileId = profileId,
+                                dateIso = exp.dateIso,
+                                item = exp.item.trim().ifEmpty { "Expense" },
+                                amount = exp.amount.coerceAtLeast(0.0),
+                                note = exp.note.trim(),
+                                createdAt = exp.createdAt,
+                                updatedAt = exp.updatedAt,
+                            ),
+                        )
                     }
                 }
 

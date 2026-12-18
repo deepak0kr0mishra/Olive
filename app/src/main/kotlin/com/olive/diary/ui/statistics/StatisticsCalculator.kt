@@ -1,6 +1,7 @@
 package com.olive.diary.ui.statistics
 
 import com.olive.diary.data.local.entity.DailyEntryEntity
+import com.olive.diary.data.local.entity.ExpenseEntity
 import com.olive.diary.data.local.entity.GoalEntity
 import com.olive.diary.data.local.entity.GoalRatingEntity
 import com.olive.diary.data.local.entity.HabitEntity
@@ -26,9 +27,11 @@ data class DayActivityDetail(
     val goalRatingsCount: Int,
     val goalAvgStars: Float?,
     val intensity: Int,
+    val expenseCount: Int = 0,
+    val expenseTotal: Double = 0.0,
 ) {
     val hasAnyActivity: Boolean
-        get() = hasWriting || dayRating != null || habitRatingsCount > 0 || goalRatingsCount > 0
+        get() = hasWriting || dayRating != null || habitRatingsCount > 0 || goalRatingsCount > 0 || expenseCount > 0
 }
 
 data class MonthlyStatistic(
@@ -41,6 +44,20 @@ data class MonthlyStatistic(
     val habitRatingsCount: Int = 0,
     val avgGoalStars: Float? = null,
     val goalRatingsCount: Int = 0,
+    val expenseTotal: Double = 0.0,
+    val expenseCount: Int = 0,
+)
+
+data class ExpenseItemStatistic(
+    val itemName: String,
+    val totalAmount: Double,
+    val entryCount: Int,
+)
+
+data class ExpenseDaySummary(
+    val date: LocalDate,
+    val totalAmount: Double,
+    val entries: List<ExpenseEntity>,
 )
 
 data class HabitStatistic(
@@ -99,6 +116,13 @@ data class StatisticsSummary(
     val goalStats: List<GoalStatistic> = emptyList(),
     val habitRatingDistribution: Map<Int, Int> = emptyMap(),
     val goalRatingDistribution: Map<Int, Int> = emptyMap(),
+    val totalExpensesAmount: Double = 0.0,
+    val totalExpenseEntries: Int = 0,
+    val expenseDaysCount: Int = 0,
+    val avgSpendPerExpenseDay: Double? = null,
+    val highestSpendDay: ExpenseDaySummary? = null,
+    val topExpenseItems: List<ExpenseItemStatistic> = emptyList(),
+    val expenseDaysList: List<ExpenseDaySummary> = emptyList(),
 )
 
 /** Pure aggregation engine computing 2027 writing, rating, habit, and goal statistics. */
@@ -110,6 +134,7 @@ object StatisticsCalculator {
         habitRatings: List<HabitRatingEntity>,
         goals: List<GoalEntity>,
         goalRatings: List<GoalRatingEntity>,
+        expenses: List<ExpenseEntity> = emptyList(),
         today2027: LocalDate = OliveDate2027.todayClampedTo2027(),
     ): StatisticsSummary {
         val docByDate = mutableMapOf<LocalDate, PageDocument>()
@@ -120,8 +145,9 @@ object StatisticsCalculator {
 
         val hRatingsByDate = habitRatings.groupBy { OliveDate2027.parse2027Date(it.dateIso) }
         val gRatingsByDate = goalRatings.groupBy { OliveDate2027.parse2027Date(it.dateIso) }
+        val expensesByDate = expenses.groupBy { OliveDate2027.parse2027Date(it.dateIso) }
 
-        val allActiveDates = (docByDate.keys + hRatingsByDate.keys + gRatingsByDate.keys).toSortedSet()
+        val allActiveDates = (docByDate.keys + hRatingsByDate.keys + gRatingsByDate.keys + expensesByDate.keys).toSortedSet()
         val dayDetails = linkedMapOf<LocalDate, DayActivityDetail>()
 
         var daysWritten = 0
@@ -159,11 +185,13 @@ object StatisticsCalculator {
 
             val hList = hRatingsByDate[date].orEmpty()
             val gList = gRatingsByDate[date].orEmpty()
+            val eList = expensesByDate[date].orEmpty()
             val hAvg = if (hList.isEmpty()) null else hList.map { it.rating }.average().toFloat()
             val gAvg = if (gList.isEmpty()) null else gList.map { it.rating }.average().toFloat()
+            val eTotal = eList.sumOf { it.amount }
 
             val intensity = when {
-                !hasProseOrBlocks && dayRating == null && hList.isEmpty() && gList.isEmpty() -> 0
+                !hasProseOrBlocks && dayRating == null && hList.isEmpty() && gList.isEmpty() && eList.isEmpty() -> 0
                 words >= 250 || (words >= 120 && (tables > 0 || images > 0)) -> 4
                 words >= 100 || (tables > 0 || images > 0) -> 3
                 words >= 25 || hasProseOrBlocks -> 2
@@ -184,6 +212,8 @@ object StatisticsCalculator {
                 goalRatingsCount = gList.size,
                 goalAvgStars = gAvg,
                 intensity = intensity,
+                expenseCount = eList.size,
+                expenseTotal = eTotal,
             )
         }
 
@@ -210,6 +240,9 @@ object StatisticsCalculator {
             val monthGoalRatings = gRatingsByDate.entries
                 .filter { (d, _) -> d.year == ym.year && d.monthValue == ym.monthValue }
                 .flatMap { it.value }
+            val monthExpenses = expensesByDate.entries
+                .filter { (d, _) -> d.year == ym.year && d.monthValue == ym.monthValue }
+                .flatMap { it.value }
             MonthlyStatistic(
                 yearMonth = ym,
                 writtenDays = monthDetails.count { it.hasWriting },
@@ -224,6 +257,8 @@ object StatisticsCalculator {
                     monthGoalRatings.map { it.rating }.average().toFloat()
                 },
                 goalRatingsCount = monthGoalRatings.size,
+                expenseTotal = monthExpenses.sumOf { it.amount },
+                expenseCount = monthExpenses.size,
             )
         }
 
@@ -290,6 +325,28 @@ object StatisticsCalculator {
             goalRatings.map { it.rating }.average().toFloat()
         }
 
+        val expenseDaysList = expensesByDate.entries
+            .map { (date, list) ->
+                ExpenseDaySummary(
+                    date = date,
+                    totalAmount = list.sumOf { it.amount },
+                    entries = list,
+                )
+            }
+            .sortedByDescending { it.date }
+        val totalExpensesAmount = expenses.sumOf { it.amount }
+        val topExpenseItems = expenses
+            .groupBy { it.item.trim().lowercase() }
+            .values
+            .map { group ->
+                ExpenseItemStatistic(
+                    itemName = group.first().item.trim().ifEmpty { "Expense" },
+                    totalAmount = group.sumOf { it.amount },
+                    entryCount = group.size,
+                )
+            }
+            .sortedByDescending { it.totalAmount }
+
         return StatisticsSummary(
             daysWrittenCount = daysWritten,
             totalWords = totalWords,
@@ -314,6 +371,13 @@ object StatisticsCalculator {
             goalStats = goalStats,
             habitRatingDistribution = (1..5).associateWith { s -> habitRatings.count { it.rating == s } },
             goalRatingDistribution = (1..5).associateWith { s -> goalRatings.count { it.rating == s } },
+            totalExpensesAmount = totalExpensesAmount,
+            totalExpenseEntries = expenses.size,
+            expenseDaysCount = expenseDaysList.size,
+            avgSpendPerExpenseDay = if (expenseDaysList.isEmpty()) null else totalExpensesAmount / expenseDaysList.size,
+            highestSpendDay = expenseDaysList.maxByOrNull { it.totalAmount },
+            topExpenseItems = topExpenseItems,
+            expenseDaysList = expenseDaysList,
         )
     }
 }

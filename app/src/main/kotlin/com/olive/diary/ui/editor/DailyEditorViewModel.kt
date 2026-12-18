@@ -3,12 +3,14 @@ package com.olive.diary.ui.editor
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.olive.diary.data.local.entity.ExpenseEntity
 import com.olive.diary.data.media.MediaStorage
 import com.olive.diary.data.model.PageDocument
 import com.olive.diary.data.model.PaperStyle
 import com.olive.diary.data.repository.OliveRepository
 import com.olive.diary.ui.components.OliveDate2027
 import com.olive.diary.ui.components.SaveStatus
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -16,6 +18,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,10 +47,13 @@ data class DailyEditorUiState(
     val document: PageDocument = PageDocument(paperStyle = PaperStyle.RULED),
     val habits: List<DailyHabitItem> = emptyList(),
     val activeGoals: List<DailyGoalItem> = emptyList(),
+    val expenses: List<ExpenseEntity> = emptyList(),
+    val dailyExpenseTotal: Double = 0.0,
     val saveStatus: SaveStatus = SaveStatus.IDLE,
 )
 
-/** ViewModel for a single 2027 daily diary page with ruled default, rating/title, lock, trackers, and auto-save. */
+/** ViewModel for a single daily diary page with ruled default, rating/title, lock, trackers, expenses, and auto-save. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class DailyEditorViewModel(
     private val repository: OliveRepository,
     dateIsoRaw: String,
@@ -69,52 +78,77 @@ class DailyEditorViewModel(
 
     init {
         viewModelScope.launch {
-            val profileId = repository.ensureInitialized()
-            activeProfileId = profileId
-            val existingRaw = repository.getDailyEntryContent(profileId, dateIso)
-            val parsed = if (existingRaw.isEmpty()) {
-                PageDocument(paperStyle = PaperStyle.RULED)
-            } else {
-                PageDocument.deserialize(existingRaw)
-            }
-            lastPersistedRaw = PageDocument.serialize(parsed)
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    document = parsed,
-                    saveStatus = if (existingRaw.isNotEmpty()) SaveStatus.SAVED else SaveStatus.IDLE,
-                )
-            }
+            repository.ensureInitialized()
+            repository.activeProfileId
+                .filterNotNull()
+                .distinctUntilChanged()
+                .flatMapLatest { profileId ->
+                    flushSave()
+                    activeProfileId = profileId
+                    val docFlow = flow {
+                        val existingRaw = repository.getDailyEntryContent(profileId, dateIso)
+                        val parsed = if (existingRaw.isEmpty()) {
+                            PageDocument(paperStyle = PaperStyle.RULED)
+                        } else {
+                            PageDocument.deserialize(existingRaw)
+                        }
+                        lastPersistedRaw = PageDocument.serialize(parsed)
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                document = parsed,
+                                saveStatus = if (existingRaw.isNotEmpty()) SaveStatus.SAVED else SaveStatus.IDLE,
+                            )
+                        }
+                        emit(Unit)
+                    }
+                    combine(
+                        docFlow,
+                        repository.observeHabits(profileId),
+                        repository.observeHabitRatingsForDate(profileId, dateIso),
+                        repository.observeActiveGoalsForDate(profileId, dateIso),
+                        repository.observeGoalRatingsForDate(profileId, dateIso),
+                        repository.observeExpensesForDate(profileId, dateIso),
+                    ) { values ->
+                        @Suppress("UNCHECKED_CAST")
+                        val habits = values[1] as List<com.olive.diary.data.local.entity.HabitEntity>
+                        @Suppress("UNCHECKED_CAST")
+                        val hRatings = values[2] as Map<Long, Int>
+                        @Suppress("UNCHECKED_CAST")
+                        val goals = values[3] as List<com.olive.diary.data.local.entity.GoalEntity>
+                        @Suppress("UNCHECKED_CAST")
+                        val gRatings = values[4] as Map<Long, Int>
+                        @Suppress("UNCHECKED_CAST")
+                        val expenses = values[5] as List<ExpenseEntity>
 
-            // Observe habits & date-filtered goals for this daily page
-            combine(
-                repository.observeHabits(profileId),
-                repository.observeHabitRatingsForDate(profileId, dateIso),
-                repository.observeActiveGoalsForDate(profileId, dateIso),
-                repository.observeGoalRatingsForDate(profileId, dateIso),
-            ) { habits, hRatings, goals, gRatings ->
-                val habitItems = habits.map { h ->
-                    DailyHabitItem(
-                        habitId = h.id,
-                        title = h.title,
-                        rating = hRatings[h.id] ?: 0,
-                    )
+                        val habitItems = habits.map { h ->
+                            DailyHabitItem(
+                                habitId = h.id,
+                                title = h.title,
+                                rating = hRatings[h.id] ?: 0,
+                            )
+                        }
+                        val goalItems = goals.map { g ->
+                            DailyGoalItem(
+                                goalId = g.id,
+                                title = g.title,
+                                startDateIso = g.startDateIso,
+                                endDateIso = g.endDateIso,
+                                rating = gRatings[g.id] ?: 0,
+                            )
+                        }
+                        Triple(habitItems, goalItems, expenses)
+                    }
+                }.collect { (habitItems, goalItems, expenses) ->
+                    _uiState.update {
+                        it.copy(
+                            habits = habitItems,
+                            activeGoals = goalItems,
+                            expenses = expenses,
+                            dailyExpenseTotal = expenses.sumOf { e -> e.amount },
+                        )
+                    }
                 }
-                val goalItems = goals.map { g ->
-                    DailyGoalItem(
-                        goalId = g.id,
-                        title = g.title,
-                        startDateIso = g.startDateIso,
-                        endDateIso = g.endDateIso,
-                        rating = gRatings[g.id] ?: 0,
-                    )
-                }
-                habitItems to goalItems
-            }.collect { (habitItems, goalItems) ->
-                _uiState.update {
-                    it.copy(habits = habitItems, activeGoals = goalItems)
-                }
-            }
         }
     }
 
@@ -145,6 +179,32 @@ class DailyEditorViewModel(
         val profileId = activeProfileId ?: return
         viewModelScope.launch {
             repository.setGoalRating(profileId, goalId, dateIso, rating)
+        }
+    }
+
+    fun addExpense(item: String, amount: Double, note: String) {
+        if (_uiState.value.document.isLocked) return
+        val profileId = activeProfileId ?: return
+        if (item.trim().isEmpty() || amount <= 0.0) return
+        viewModelScope.launch {
+            repository.addExpense(profileId, dateIso, item, amount, note)
+        }
+    }
+
+    fun updateExpense(expenseId: Long, item: String, amount: Double, note: String) {
+        if (_uiState.value.document.isLocked) return
+        val profileId = activeProfileId ?: return
+        if (item.trim().isEmpty() || amount <= 0.0) return
+        viewModelScope.launch {
+            repository.updateExpense(profileId, expenseId, item, amount, note)
+        }
+    }
+
+    fun deleteExpense(expenseId: Long) {
+        if (_uiState.value.document.isLocked) return
+        val profileId = activeProfileId ?: return
+        viewModelScope.launch {
+            repository.deleteExpense(profileId, expenseId)
         }
     }
 

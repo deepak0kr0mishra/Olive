@@ -138,4 +138,62 @@ class RichTextLogicTest {
         assertEquals(0.75f, image.widthFraction, 0.001f)
         assertEquals(300, image.heightDp)
     }
+
+    @Test
+    fun applyAlignmentToDocument_alignsOnlySelectedParagraphOrWholePageWhenNoSelection() {
+        val doc = PageDocument(
+            blocks = listOf(
+                PageBlock.TextBlock(id = "b1", text = "First line\nSecond line\nThird line"),
+                PageBlock.TextBlock(id = "b2", text = "Bottom block"),
+            ),
+        )
+
+        // Select word inside "Second line" (indices 11..17) -> only second paragraph becomes CENTER
+        val partialDoc = RichTextLogic.applyAlignmentToDocument(
+            document = doc,
+            activeBlockId = "b1",
+            selectionStart = 11,
+            selectionEnd = 17,
+            newAlignment = TextAlignMode.CENTER,
+        )
+        val b1Partial = partialDoc.blocks[0] as PageBlock.TextBlock
+        val b2Partial = partialDoc.blocks[1] as PageBlock.TextBlock
+        assertEquals(TextAlignMode.LEFT, b1Partial.alignment)
+        assertEquals(listOf(AlignmentSpan(11, 23, TextAlignMode.CENTER)), b1Partial.alignments)
+        assertEquals(TextAlignMode.LEFT, b2Partial.alignment)
+        assertEquals(
+            TextAlignMode.CENTER,
+            RichTextLogic.activeAlignmentAtSelection(
+                b1Partial.alignment,
+                b1Partial.alignments,
+                14,
+                14,
+                b1Partial.text.length,
+            ),
+        )
+        assertEquals(
+            TextAlignMode.LEFT,
+            RichTextLogic.activeAlignmentAtSelection(
+                b1Partial.alignment,
+                b1Partial.alignments,
+                2,
+                2,
+                b1Partial.text.length,
+            ),
+        )
+
+        // Nothing selected (collapsed cursor 5..5) -> whole page aligns RIGHT across all text blocks
+        val wholePageDoc = RichTextLogic.applyAlignmentToDocument(
+            document = partialDoc,
+            activeBlockId = "b1",
+            selectionStart = 5,
+            selectionEnd = 5,
+            newAlignment = TextAlignMode.RIGHT,
+        )
+        val b1Whole = wholePageDoc.blocks[0] as PageBlock.TextBlock
+        val b2Whole = wholePageDoc.blocks[1] as PageBlock.TextBlock
+        assertEquals(TextAlignMode.RIGHT, b1Whole.alignment)
+        assertTrue(b1Whole.alignments.isEmpty())
+        assertEquals(TextAlignMode.RIGHT, b2Whole.alignment)
+    }
 }

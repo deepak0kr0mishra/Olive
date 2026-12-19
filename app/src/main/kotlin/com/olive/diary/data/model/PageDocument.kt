@@ -41,6 +41,13 @@ data class FormatSpan(
 }
 
 @Serializable
+data class AlignmentSpan(
+    val start: Int,
+    val end: Int,
+    val alignment: TextAlignMode,
+)
+
+@Serializable
 sealed interface PageBlock {
     val id: String
 
@@ -51,6 +58,7 @@ sealed interface PageBlock {
         val text: String = "",
         val spans: List<FormatSpan> = emptyList(),
         val alignment: TextAlignMode = TextAlignMode.LEFT,
+        val alignments: List<AlignmentSpan> = emptyList(),
     ) : PageBlock
 
     @Serializable

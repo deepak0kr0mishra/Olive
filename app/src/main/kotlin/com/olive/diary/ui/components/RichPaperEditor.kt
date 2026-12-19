@@ -284,8 +284,8 @@ fun RichPaperEditorBody(
                                 fieldValues[block.id] = it
                             }
 
-                            val visualTransformation = remember(block.spans) {
-                                RichTextLogic.visualTransformation(block.spans)
+                            val visualTransformation = remember(block.spans, block.alignments) {
+                                RichTextLogic.visualTransformation(block.spans, block.alignments)
                             }
                             val textStyle = remember(
                                 writingFontFamily,
@@ -316,9 +316,16 @@ fun RichPaperEditorBody(
                                             oldSpans = block.spans,
                                             activeStyle = activeInlineStyle,
                                         )
+                                        val updatedAlignments = RichTextLogic.adjustAlignmentsForTextEdit(
+                                            oldText = previousText,
+                                            newText = incoming.text,
+                                            baseAlignment = block.alignment,
+                                            oldAlignments = block.alignments,
+                                        )
                                         val updatedBlock = block.copy(
                                             text = incoming.text,
                                             spans = updatedSpans,
+                                            alignments = updatedAlignments,
                                         )
                                         onDocumentChange(replaceBlock(document, updatedBlock))
                                     } else {
@@ -561,47 +568,59 @@ fun RichPaperEditorBody(
 
             ToolbarDivider()
 
-            // Alignment icons (Left, Center, Right, Justify)
-            val currentAlign = activeTextBlock?.alignment ?: TextAlignMode.LEFT
+            // Alignment icons (Left, Center, Right, Justify):
+            // Selected text -> aligns only the selected part; nothing selected -> aligns the whole page.
+            val activeFv = activeTextBlock?.let { fieldValues[it.id] }
+            val currentAlign = if (activeTextBlock != null) {
+                val selStart = activeFv?.selection?.start ?: 0
+                val selEnd = activeFv?.selection?.end ?: 0
+                RichTextLogic.activeAlignmentAtSelection(
+                    baseAlignment = activeTextBlock.alignment,
+                    alignments = activeTextBlock.alignments,
+                    selectionStart = selStart,
+                    selectionEnd = selEnd,
+                    textLength = activeTextBlock.text.length,
+                )
+            } else {
+                TextAlignMode.LEFT
+            }
+            fun applyAlign(mode: TextAlignMode) {
+                val fv = activeTextBlock?.let { fieldValues[it.id] }
+                val selStart = fv?.selection?.start ?: 0
+                val selEnd = fv?.selection?.end ?: 0
+                onDocumentChange(
+                    RichTextLogic.applyAlignmentToDocument(
+                        document = document,
+                        activeBlockId = activeTextBlock?.id,
+                        selectionStart = selStart,
+                        selectionEnd = selEnd,
+                        newAlignment = mode,
+                    ),
+                )
+            }
             AlignIconChip(
                 icon = OliveIcons.AlignLeft,
                 description = "Align left",
                 active = currentAlign == TextAlignMode.LEFT,
-                onClick = {
-                    activeTextBlock?.let { block ->
-                        onDocumentChange(replaceBlock(document, block.copy(alignment = TextAlignMode.LEFT)))
-                    }
-                },
+                onClick = { applyAlign(TextAlignMode.LEFT) },
             )
             AlignIconChip(
                 icon = OliveIcons.AlignCenter,
                 description = "Align center",
                 active = currentAlign == TextAlignMode.CENTER,
-                onClick = {
-                    activeTextBlock?.let { block ->
-                        onDocumentChange(replaceBlock(document, block.copy(alignment = TextAlignMode.CENTER)))
-                    }
-                },
+                onClick = { applyAlign(TextAlignMode.CENTER) },
             )
             AlignIconChip(
                 icon = OliveIcons.AlignRight,
                 description = "Align right",
                 active = currentAlign == TextAlignMode.RIGHT,
-                onClick = {
-                    activeTextBlock?.let { block ->
-                        onDocumentChange(replaceBlock(document, block.copy(alignment = TextAlignMode.RIGHT)))
-                    }
-                },
+                onClick = { applyAlign(TextAlignMode.RIGHT) },
             )
             AlignIconChip(
                 icon = OliveIcons.AlignJustify,
                 description = "Justify",
                 active = currentAlign == TextAlignMode.JUSTIFY,
-                onClick = {
-                    activeTextBlock?.let { block ->
-                        onDocumentChange(replaceBlock(document, block.copy(alignment = TextAlignMode.JUSTIFY)))
-                    }
-                },
+                onClick = { applyAlign(TextAlignMode.JUSTIFY) },
             )
 
             ToolbarDivider()

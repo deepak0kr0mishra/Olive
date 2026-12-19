@@ -1,6 +1,7 @@
 package com.olive.diary.data.model
 
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -40,7 +41,11 @@ data class InlineStyle(
 /** Pure functions for rich-text span tracking, normalization, and live VisualTransformation. */
 object RichTextLogic {
 
-    fun toAnnotatedString(text: String, spans: List<FormatSpan>): AnnotatedString {
+    fun toAnnotatedString(
+        text: String,
+        spans: List<FormatSpan>,
+        alignments: List<AlignmentSpan> = emptyList(),
+    ): AnnotatedString {
         return buildAnnotatedString {
             append(text)
             spans.forEach { span ->
@@ -58,13 +63,25 @@ object RichTextLogic {
                     )
                 }
             }
+            normalizeAlignments(alignments, text.length).forEach { alignSpan ->
+                if (alignSpan.start < alignSpan.end) {
+                    addStyle(
+                        style = ParagraphStyle(textAlign = alignSpan.alignment.toComposeTextAlign()),
+                        start = alignSpan.start,
+                        end = alignSpan.end,
+                    )
+                }
+            }
         }
     }
 
-    fun visualTransformation(spans: List<FormatSpan>): VisualTransformation {
+    fun visualTransformation(
+        spans: List<FormatSpan>,
+        alignments: List<AlignmentSpan> = emptyList(),
+    ): VisualTransformation {
         return VisualTransformation { annotated ->
             TransformedText(
-                text = toAnnotatedString(annotated.text, spans),
+                text = toAnnotatedString(annotated.text, spans, alignments),
                 offsetMapping = OffsetMapping.Identity,
             )
         }
@@ -283,6 +300,211 @@ object RichTextLogic {
         FormatAttribute.BOLD -> bold
         FormatAttribute.ITALIC -> italic
         FormatAttribute.UNDERLINE -> underline
+    }
+
+    /**
+     * Applies [newAlignment] to the selected paragraph(s) inside [activeBlockId] when
+     * `selectionStart != selectionEnd`, or across every [PageBlock.TextBlock] in [document]
+     * when nothing is selected.
+     */
+    fun applyAlignmentToDocument(
+        document: PageDocument,
+        activeBlockId: String?,
+        selectionStart: Int,
+        selectionEnd: Int,
+        newAlignment: TextAlignMode,
+    ): PageDocument {
+        val minSel = minOf(selectionStart, selectionEnd)
+        val maxSel = maxOf(selectionStart, selectionEnd)
+        val activeBlock = document.blocks.firstOrNull { it.id == activeBlockId } as? PageBlock.TextBlock
+        if (activeBlock == null || minSel >= maxSel) {
+            return document.copy(
+                blocks = document.blocks.map { block ->
+                    if (block is PageBlock.TextBlock) {
+                        block.copy(alignment = newAlignment, alignments = emptyList())
+                    } else {
+                        block
+                    }
+                },
+            )
+        }
+
+        val (updatedBase, updatedSpans) = applyAlignmentToSelection(
+            text = activeBlock.text,
+            baseAlignment = activeBlock.alignment,
+            alignments = activeBlock.alignments,
+            selectionStart = minSel,
+            selectionEnd = maxSel,
+            newAlignment = newAlignment,
+        )
+        return document.copy(
+            blocks = document.blocks.map { block ->
+                if (block.id == activeBlock.id && block is PageBlock.TextBlock) {
+                    block.copy(alignment = updatedBase, alignments = updatedSpans)
+                } else {
+                    block
+                }
+            },
+        )
+    }
+
+    fun applyAlignmentToSelection(
+        text: String,
+        baseAlignment: TextAlignMode,
+        alignments: List<AlignmentSpan>,
+        selectionStart: Int,
+        selectionEnd: Int,
+        newAlignment: TextAlignMode,
+    ): Pair<TextAlignMode, List<AlignmentSpan>> {
+        if (text.isEmpty()) return newAlignment to emptyList()
+        val minSel = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        val maxSel = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        if (minSel >= maxSel) return newAlignment to emptyList()
+
+        val paraStart = paragraphStartFor(text, minSel)
+        val paraEnd = paragraphEndFor(text, (maxSel - 1).coerceAtLeast(paraStart))
+        if (paraStart == 0 && paraEnd == text.length) {
+            return newAlignment to emptyList()
+        }
+
+        val normalizedExisting = normalizeAlignments(alignments, text.length)
+        val points = sortedSetOf(0, text.length, paraStart, paraEnd)
+        normalizedExisting.forEach {
+            points.add(it.start)
+            points.add(it.end)
+        }
+        val boundaries = points.toList()
+        val rebuilt = mutableListOf<AlignmentSpan>()
+        for (i in 0 until boundaries.size - 1) {
+            val s = boundaries[i]
+            val e = boundaries[i + 1]
+            if (s >= e) continue
+            val align = if (s >= paraStart && e <= paraEnd) {
+                newAlignment
+            } else {
+                normalizedExisting.firstOrNull { it.start <= s && it.end >= e }?.alignment ?: baseAlignment
+            }
+            rebuilt.add(AlignmentSpan(s, e, align))
+        }
+
+        val merged = normalizeAlignments(rebuilt, text.length)
+        val distinct = merged.map { it.alignment }.distinct()
+        if (distinct.size <= 1) {
+            return (distinct.firstOrNull() ?: newAlignment) to emptyList()
+        }
+        // Keep only spans whose alignment differs from baseAlignment so base TextStyle covers the rest.
+        return baseAlignment to merged.filter { it.alignment != baseAlignment }
+    }
+
+    fun activeAlignmentAtSelection(
+        baseAlignment: TextAlignMode,
+        alignments: List<AlignmentSpan>,
+        selectionStart: Int,
+        selectionEnd: Int,
+        textLength: Int,
+    ): TextAlignMode {
+        if (alignments.isEmpty() || textLength <= 0) return baseAlignment
+        val minSel = minOf(selectionStart, selectionEnd).coerceIn(0, textLength)
+        val probe = if (minSel >= textLength) (textLength - 1).coerceAtLeast(0) else minSel
+        return alignments.firstOrNull { probe >= it.start && probe < it.end }?.alignment ?: baseAlignment
+    }
+
+    fun adjustAlignmentsForTextEdit(
+        oldText: String,
+        newText: String,
+        baseAlignment: TextAlignMode,
+        oldAlignments: List<AlignmentSpan>,
+    ): List<AlignmentSpan> {
+        if (oldAlignments.isEmpty() || newText.isEmpty()) return emptyList()
+        if (oldText == newText) return normalizeAlignments(oldAlignments, newText.length)
+
+        var prefix = 0
+        val minLen = minOf(oldText.length, newText.length)
+        while (prefix < minLen && oldText[prefix] == newText[prefix]) {
+            prefix++
+        }
+
+        var oldSuffix = oldText.length
+        var newSuffix = newText.length
+        while (oldSuffix > prefix && newSuffix > prefix && oldText[oldSuffix - 1] == newText[newSuffix - 1]) {
+            oldSuffix--
+            newSuffix--
+        }
+
+        val delta = (newSuffix - prefix) - (oldSuffix - prefix)
+        val adjusted = mutableListOf<AlignmentSpan>()
+        for (span in oldAlignments) {
+            if (span.alignment == baseAlignment) continue
+            val s = span.start.coerceIn(0, oldText.length)
+            val e = span.end.coerceIn(0, oldText.length)
+            if (s >= e) continue
+            val rawStart: Int
+            val rawEnd: Int
+            when {
+                e <= prefix -> {
+                    rawStart = s
+                    rawEnd = e
+                }
+                s >= oldSuffix -> {
+                    rawStart = s + delta
+                    rawEnd = e + delta
+                }
+                else -> {
+                    rawStart = if (s <= prefix) s else prefix + (newSuffix - prefix)
+                    rawEnd = if (e >= oldSuffix) e + delta else prefix
+                }
+            }
+            val clampedStart = rawStart.coerceIn(0, newText.length)
+            val clampedEnd = rawEnd.coerceIn(0, newText.length)
+            if (clampedStart < clampedEnd) {
+                val snappedStart = paragraphStartFor(newText, clampedStart)
+                val snappedEnd = paragraphEndFor(newText, (clampedEnd - 1).coerceAtLeast(snappedStart))
+                if (snappedStart < snappedEnd) {
+                    adjusted.add(AlignmentSpan(snappedStart, snappedEnd, span.alignment))
+                }
+            }
+        }
+        return normalizeAlignments(adjusted, newText.length).filter { it.alignment != baseAlignment }
+    }
+
+    fun normalizeAlignments(alignments: List<AlignmentSpan>, textLength: Int): List<AlignmentSpan> {
+        if (textLength <= 0 || alignments.isEmpty()) return emptyList()
+        val cleaned = alignments
+            .mapNotNull { span ->
+                val s = span.start.coerceIn(0, textLength)
+                val e = span.end.coerceIn(0, textLength)
+                if (s < e) span.copy(start = s, end = e) else null
+            }
+            .sortedWith(compareBy<AlignmentSpan> { it.start }.thenBy { it.end })
+        if (cleaned.isEmpty()) return emptyList()
+
+        val merged = mutableListOf<AlignmentSpan>()
+        for (item in cleaned) {
+            val last = merged.lastOrNull()
+            if (last != null && last.end >= item.start && last.alignment == item.alignment) {
+                merged[merged.lastIndex] = last.copy(end = maxOf(last.end, item.end))
+            } else if (last != null && last.end > item.start) {
+                if (last.start < item.start) {
+                    merged[merged.lastIndex] = last.copy(end = item.start)
+                    merged.add(item)
+                }
+            } else {
+                merged.add(item)
+            }
+        }
+        return merged
+    }
+
+    private fun paragraphStartFor(text: String, index: Int): Int {
+        if (index <= 0) return 0
+        val prevNl = text.lastIndexOf('\n', startIndex = (index - 1).coerceAtLeast(0))
+        return if (prevNl == -1) 0 else prevNl + 1
+    }
+
+    private fun paragraphEndFor(text: String, index: Int): Int {
+        if (index >= text.length) return text.length
+        val nextNl = text.indexOf('\n', startIndex = index.coerceAtLeast(0))
+        return if (nextNl == -1) text.length else nextNl + 1
     }
 }
 

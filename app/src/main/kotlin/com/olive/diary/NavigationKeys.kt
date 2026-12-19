@@ -22,3 +22,9 @@ import kotlinx.serialization.Serializable
 @Serializable data object Profiles : NavKey
 
 @Serializable data object Settings : NavKey
+
+@Serializable data object BookReader : NavKey
+
+@Serializable data object Reminders : NavKey
+
+@Serializable data object Search : NavKey

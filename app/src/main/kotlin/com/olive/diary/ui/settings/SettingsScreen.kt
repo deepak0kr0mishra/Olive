@@ -29,6 +29,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,6 +85,22 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.inspectBackupUri(context, uri)
+        }
+    }
+
+    val autoBackupFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setAutoBackupFolder(uri)
+        }
+    }
+
+    val restoreFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreFromAutoBackupFolder(uri)
         }
     }
 
@@ -190,10 +208,10 @@ fun SettingsScreen(
                 }
             }
 
-            // Backup & Restore Section
+            // Uninstall-Safe Auto-Backup & Local Restore Section
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Local Backup",
+                    text = "Backup & Uninstall Protection",
                     style = MaterialTheme.typography.titleSmall,
                     color = palette.mutedInk,
                 )
@@ -203,10 +221,97 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Save or restore your 2027 entries, custom pages, and profiles locally via Android Files. PIN-locked Secret Pages stay on this device.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Olive keeps a local recovery copy outside private app storage and asks Android to keep your data on uninstall. On reinstall, restore from Downloads/Olive or your chosen folder.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = palette.mutedInk,
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-save to Downloads/Olive",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.ink,
+                                )
+                                val syncStatus = if (state.lastAutoBackupMs > 0L) {
+                                    val stamp = DateTimeFormatter.ofPattern("MMM d · HH:mm", Locale.getDefault())
+                                        .withZone(ZoneId.systemDefault())
+                                        .format(Instant.ofEpochMilli(state.lastAutoBackupMs))
+                                    "Last synced $stamp"
+                                } else {
+                                    "Syncs automatically after edits"
+                                }
+                                Text(
+                                    text = syncStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.primary,
+                                )
+                            }
+                            Switch(
+                                checked = state.autoMirrorDownloads,
+                                onCheckedChange = viewModel::setAutoMirrorDownloads,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = palette.onPrimary,
+                                    checkedTrackColor = palette.primary,
+                                ),
+                            )
+                        }
+
+                        HairlineDivider()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { autoBackupFolderLauncher.launch(null) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, palette.border),
+                            ) {
+                                Text(
+                                    text = if (state.autoBackupTreeUri != null) "Change Folder" else "Set Backup Folder",
+                                    color = palette.ink,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::syncAutoBackupNow,
+                                modifier = Modifier.weight(0.8f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, palette.border),
+                            ) {
+                                Text("Sync Now", color = palette.primary)
+                            }
+                        }
+
+                        if (state.autoBackupTreeUri != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Custom auto-backup folder linked",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.mutedInk,
+                                )
+                                Text(
+                                    text = "Unlink",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.error,
+                                    modifier = Modifier
+                                        .clickable(onClick = viewModel::clearAutoBackupFolder)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+
+                        HairlineDivider()
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -221,7 +326,7 @@ fun SettingsScreen(
                                 ),
                                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                             ) {
-                                Text("Export Backup")
+                                Text("Export File")
                             }
                             OutlinedButton(
                                 onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
@@ -229,8 +334,15 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, palette.border),
                             ) {
-                                Text("Import Backup", color = palette.ink)
+                                Text("Restore File", color = palette.ink)
                             }
+                        }
+
+                        TextButton(
+                            onClick = { restoreFolderLauncher.launch(null) },
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Text("Restore from Auto-Backup Folder →", color = palette.primary)
                         }
                     }
                 }

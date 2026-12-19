@@ -26,12 +26,15 @@ sealed interface ImportDialogState {
 
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.OLIVE_PAPER,
+    val autoBackupTreeUri: String? = null,
+    val autoMirrorDownloads: Boolean = true,
+    val lastAutoBackupMs: Long = 0L,
     val statusMessage: String? = null,
     val isErrorStatus: Boolean = false,
     val importDialog: ImportDialogState = ImportDialogState.None,
 )
 
-/** ViewModel for theme switching and SAF-based local backup export/import. */
+/** ViewModel for theme switching, persistent auto-backup, and SAF-based export/import. */
 class SettingsViewModel(
     private val repository: OliveRepository,
 ) : ViewModel() {
@@ -41,13 +44,26 @@ class SettingsViewModel(
 
     val uiState: StateFlow<SettingsUiState> = combine(
         repository.themeMode,
+        repository.autoBackupTreeUri,
+        repository.autoMirrorDownloads,
+        repository.lastAutoBackupMs,
         _status,
         _importDialog,
-    ) { themeMode, (msg, isError), importDialog ->
+    ) { values ->
+        val themeMode = values[0] as ThemeMode
+        val treeUri = values[1] as String?
+        val mirrorDownloads = values[2] as Boolean
+        val lastBackupMs = values[3] as Long
+        @Suppress("UNCHECKED_CAST")
+        val statusPair = values[4] as Pair<String?, Boolean>
+        val importDialog = values[5] as ImportDialogState
         SettingsUiState(
             themeMode = themeMode,
-            statusMessage = msg,
-            isErrorStatus = isError,
+            autoBackupTreeUri = treeUri,
+            autoMirrorDownloads = mirrorDownloads,
+            lastAutoBackupMs = lastBackupMs,
+            statusMessage = statusPair.first,
+            isErrorStatus = statusPair.second,
             importDialog = importDialog,
         )
     }.stateIn(
@@ -58,6 +74,59 @@ class SettingsViewModel(
 
     fun setThemeMode(mode: ThemeMode) {
         repository.setThemeMode(mode)
+    }
+
+    fun setAutoBackupFolder(treeUri: Uri) {
+        repository.setAutoBackupTree(treeUri)
+        viewModelScope.launch {
+            val ok = repository.syncAutoBackupNow()
+            _status.value = if (ok) {
+                "Auto-backup folder linked and synced." to false
+            } else {
+                "Auto-backup folder linked (will sync on changes)." to false
+            }
+        }
+    }
+
+    fun clearAutoBackupFolder() {
+        repository.setAutoBackupTree(null)
+        _status.value = "Auto-backup folder unlinked." to false
+    }
+
+    fun setAutoMirrorDownloads(enabled: Boolean) {
+        repository.setAutoMirrorDownloads(enabled)
+        if (enabled) {
+            viewModelScope.launch {
+                val ok = repository.syncAutoBackupNow()
+                if (ok) {
+                    _status.value = "Synced backup to Downloads/Olive." to false
+                }
+            }
+        }
+    }
+
+    fun syncAutoBackupNow() {
+        viewModelScope.launch {
+            val ok = repository.syncAutoBackupNow()
+            _status.value = if (ok) {
+                "Auto-backup synced cleanly." to false
+            } else {
+                "Enable Downloads auto-mirror or pick an Auto-Backup folder first." to true
+            }
+        }
+    }
+
+    fun restoreFromAutoBackupFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                repository.autoBackupManager?.readFromTree(treeUri)
+            }
+            if (raw.isNullOrBlank()) {
+                _status.value = "No olive-auto-backup.json found in that folder." to true
+            } else {
+                handleParsedBackup(raw, passphrase = null)
+            }
+        }
     }
 
     fun clearStatus() {

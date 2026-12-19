@@ -68,9 +68,11 @@ import com.olive.diary.ui.components.OliveIcons
 import com.olive.diary.ui.components.OliveTopBar
 import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.theme.LocalOlivePalette
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -384,6 +386,12 @@ private fun OverviewTabContent(
             onSelectMetric = { selectedGraphMetric = it },
             onOpenRatingsChart = onOpenRatingsChart,
             onJumpToTab = onJumpToTab,
+        )
+
+        // Habit x Mood & Spend Correlations (pure local statistics)
+        HabitMoodSpendCorrelationCard(
+            summary = summary,
+            animateIn = animateIn,
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -1181,6 +1189,19 @@ private fun GoalsTabContent(
     }
 }
 
+private enum class SpendGranularity(val label: String) {
+    DAY("Day"),
+    WEEK("Week"),
+    MONTH("Month"),
+    ITEMS("Items"),
+}
+
+private enum class SpendLogView(val label: String) {
+    DAILY("Daily"),
+    WEEKLY("Weekly"),
+    MONTHLY("Monthly"),
+}
+
 @Composable
 private fun ExpensesTabContent(
     summary: StatisticsSummary,
@@ -1190,12 +1211,36 @@ private fun ExpensesTabContent(
     var animateIn by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { animateIn = true }
 
+    var granularity by remember { mutableStateOf(SpendGranularity.WEEK) }
     var graphMode by remember { mutableStateOf(GraphVisualMode.BARS) }
+    var logView by remember { mutableStateOf(SpendLogView.DAILY) }
+
+    val defaultMonth = remember(summary.referenceDate) { YearMonth.from(summary.referenceDate) }
+    var dayMonth by remember { mutableStateOf(defaultMonth) }
+    var selectedDayIdx by remember(dayMonth) {
+        mutableIntStateOf((summary.referenceDate.dayOfMonth - 1).coerceIn(0, dayMonth.lengthOfMonth() - 1))
+    }
+
+    val weeksPerPage = 10
+    val weekWindows = remember(summary.weeklyExpenseStats) {
+        if (summary.weeklyExpenseStats.isEmpty()) emptyList()
+        else summary.weeklyExpenseStats.chunked(weeksPerPage)
+    }
+    val defaultWeekWindowIdx = remember(weekWindows, summary.referenceDate) {
+        val refMon = summary.referenceDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        weekWindows.indexOfFirst { win -> win.any { it.weekStart == refMon } }.coerceAtLeast(0)
+    }
+    var weekWindowIdx by remember { mutableIntStateOf(defaultWeekWindowIdx) }
+    var selectedWeekInWindowIdx by remember(weekWindowIdx) { mutableIntStateOf(0) }
+
     val defaultMonthIdx = remember {
         OliveDate2027.ALL_MONTHS.indexOf(OliveDate2027.defaultMonth2027()).coerceAtLeast(0)
     }
     var selectedMonthIdx by remember { mutableIntStateOf(defaultMonthIdx) }
+    var selectedDowIdx by remember { mutableIntStateOf(0) }
+
     val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, ''yy", Locale.getDefault()) }
+    val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
 
     Column(
         modifier = Modifier
@@ -1204,23 +1249,44 @@ private fun ExpensesTabContent(
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Expense Summary Metrics
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            StatMetricBox(
-                title = "Total Spend",
-                value = formatStatAmount(summary.totalExpensesAmount),
-                sub = "${summary.totalExpenseEntries} item(s)",
-                modifier = Modifier.weight(1f),
-            )
-            StatMetricBox(
-                title = "Avg / Active Day",
-                value = summary.avgSpendPerExpenseDay?.let { formatStatAmount(it) } ?: "—",
-                sub = "${summary.expenseDaysCount} day(s)",
-                modifier = Modifier.weight(1f),
-            )
+        // 2x2 Detailed Spend Summary Cards
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                StatMetricBox(
+                    title = "Total Spend",
+                    value = formatStatAmount(summary.totalExpensesAmount),
+                    sub = "${summary.totalExpenseEntries} item(s) · ${summary.expenseDaysCount}d",
+                    modifier = Modifier.weight(1f),
+                )
+                StatMetricBox(
+                    title = "This Month",
+                    value = formatStatAmount(summary.thisMonthSpend),
+                    sub = spendDeltaLabel(summary.thisMonthSpend, summary.prevMonthSpend, "prev mo"),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                StatMetricBox(
+                    title = "This Week",
+                    value = formatStatAmount(summary.thisWeekSpend),
+                    sub = spendDeltaLabel(summary.thisWeekSpend, summary.prevWeekSpend, "prev wk"),
+                    modifier = Modifier.weight(1f),
+                )
+                StatMetricBox(
+                    title = "Avg / Active Day",
+                    value = summary.avgSpendPerExpenseDay?.let { formatStatAmount(it) } ?: "—",
+                    sub = summary.avgWeeklySpendActive?.let {
+                        "Avg ${formatStatAmount(it)} / wk"
+                    } ?: "No active weeks",
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
         summary.highestSpendDay?.let { peak ->
@@ -1238,7 +1304,7 @@ private fun ExpensesTabContent(
                 ) {
                     Column {
                         Text(
-                            text = "Highest Spend Day",
+                            text = "Peak Spend Day",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.mutedInk,
                         )
@@ -1257,7 +1323,7 @@ private fun ExpensesTabContent(
             }
         }
 
-        // Expense Graph Card (Monthly Bars / Trend Line / Top Items)
+        // Interactive Day / Week / Month / Items Graph Card
         PaperCard {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -1269,75 +1335,284 @@ private fun ExpensesTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Expense Analysis",
+                        text = "Spend Graphs",
                         style = MaterialTheme.typography.titleSmall,
                         color = palette.ink,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (granularity != SpendGranularity.ITEMS) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CompactFilterChip(
+                                label = "Bars",
+                                selected = graphMode == GraphVisualMode.BARS,
+                                onClick = { graphMode = GraphVisualMode.BARS },
+                                subtle = true,
+                            )
+                            CompactFilterChip(
+                                label = "Line",
+                                selected = graphMode == GraphVisualMode.LINE,
+                                onClick = { graphMode = GraphVisualMode.LINE },
+                                subtle = true,
+                            )
+                        }
+                    }
+                }
+
+                // Timeframe granularity selector: Day | Week | Month | Items
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SpendGranularity.entries.forEach { g ->
                         CompactFilterChip(
-                            label = "Bars",
-                            selected = graphMode == GraphVisualMode.BARS,
-                            onClick = { graphMode = GraphVisualMode.BARS },
-                            subtle = true,
-                        )
-                        CompactFilterChip(
-                            label = "Line",
-                            selected = graphMode == GraphVisualMode.LINE,
-                            onClick = { graphMode = GraphVisualMode.LINE },
-                            subtle = true,
-                        )
-                        CompactFilterChip(
-                            label = "Items",
-                            selected = graphMode == GraphVisualMode.BREAKDOWN,
-                            onClick = { graphMode = GraphVisualMode.BREAKDOWN },
-                            subtle = true,
+                            label = g.label,
+                            selected = granularity == g,
+                            onClick = { granularity = g },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
 
-                val monthlyPoints = remember(summary.monthlyStats) {
-                    summary.monthlyStats.map { m ->
-                        GraphPoint(
-                            shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
-                            value = if (m.expenseCount > 0) m.expenseTotal.toFloat() else null,
-                            detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
-                            detailSubtitle = if (m.expenseCount > 0) {
-                                "${formatStatAmount(m.expenseTotal)} · ${m.expenseCount} item(s)"
-                            } else {
-                                "No expenses"
-                            },
-                        )
+                when (granularity) {
+                    SpendGranularity.DAY -> {
+                        val canPrevMonth = OliveDate2027.canStepMonth(dayMonth, -1)
+                        val canNextMonth = OliveDate2027.canStepMonth(dayMonth, 1)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = { dayMonth = OliveDate2027.stepMonth(dayMonth, -1) },
+                                enabled = canPrevMonth,
+                            ) {
+                                Icon(
+                                    imageVector = OliveIcons.ChevronLeft,
+                                    contentDescription = "Previous month",
+                                    tint = if (canPrevMonth) palette.ink else palette.border,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Text(
+                                text = OliveDate2027.formatMonthYear(dayMonth),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.ink,
+                            )
+                            IconButton(
+                                onClick = { dayMonth = OliveDate2027.stepMonth(dayMonth, 1) },
+                                enabled = canNextMonth,
+                            ) {
+                                Icon(
+                                    imageVector = OliveIcons.ChevronRight,
+                                    contentDescription = "Next month",
+                                    tint = if (canNextMonth) palette.ink else palette.border,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        val daysInMonth = (1..dayMonth.lengthOfMonth()).map { dayMonth.atDay(it) }
+                        val dailyPoints = remember(summary.dayDetailsByDate, dayMonth) {
+                            daysInMonth.map { date ->
+                                val detail = summary.dayDetailsByDate[date]
+                                val count = detail?.expenseCount ?: 0
+                                val total = detail?.expenseTotal ?: 0.0
+                                GraphPoint(
+                                    shortLabel = if (date.dayOfMonth == 1 || date.dayOfMonth % 5 == 0) {
+                                        date.dayOfMonth.toString()
+                                    } else {
+                                        ""
+                                    },
+                                    value = if (count > 0) total.toFloat() else null,
+                                    detailTitle = date.format(dateFmt),
+                                    detailSubtitle = if (count > 0) {
+                                        "${formatStatAmount(total)} · $count item(s)"
+                                    } else {
+                                        "No expenses"
+                                    },
+                                )
+                            }
+                        }
+                        val safeIdx = selectedDayIdx.coerceIn(0, (dailyPoints.size - 1).coerceAtLeast(0))
+                        val maxDaySpend = (dailyPoints.mapNotNull { it.value }.maxOrNull() ?: 1f).coerceAtLeast(1f)
+                        if (graphMode == GraphVisualMode.LINE) {
+                            OliveAnimatedLineGraph(
+                                points = dailyPoints,
+                                minValue = 0f,
+                                maxValue = maxDaySpend,
+                                selectedIndex = safeIdx,
+                                onSelectIndex = { selectedDayIdx = it },
+                                yAxisLabels = listOf(
+                                    formatStatAmount(maxDaySpend.toDouble()),
+                                    formatStatAmount((maxDaySpend / 2f).toDouble()),
+                                    "0",
+                                ),
+                                animateIn = animateIn,
+                                emptyMessage = "No expenses logged in ${OliveDate2027.formatMonthYear(dayMonth)}.",
+                            )
+                        } else {
+                            OliveAnimatedBarGraph(
+                                points = dailyPoints,
+                                maxValue = maxDaySpend,
+                                minValue = 0f,
+                                selectedIndex = safeIdx,
+                                onSelectIndex = { selectedDayIdx = it },
+                                animateIn = animateIn,
+                                emptyMessage = "No expenses logged in ${OliveDate2027.formatMonthYear(dayMonth)}.",
+                            )
+                        }
+                        val inspectedDate = daysInMonth.getOrNull(safeIdx)
+                        if (inspectedDate != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Text(
+                                    text = "Open ${inspectedDate.format(shortFmt)} Page →",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onOpenDailyEntry(OliveDate2027.formatIso(inspectedDate)) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                     }
-                }
-                val maxMonthlySpend = (monthlyPoints.mapNotNull { it.value }.maxOrNull() ?: 1f).coerceAtLeast(1f)
 
-                when (graphMode) {
-                    GraphVisualMode.BARS -> OliveAnimatedBarGraph(
-                        points = monthlyPoints,
-                        maxValue = maxMonthlySpend,
-                        minValue = 0f,
-                        selectedIndex = selectedMonthIdx.coerceIn(0, (monthlyPoints.size - 1).coerceAtLeast(0)),
-                        onSelectIndex = { selectedMonthIdx = it },
-                        animateIn = animateIn,
-                        emptyMessage = "Add expenses from any daily page to see monthly bars.",
-                    )
+                    SpendGranularity.WEEK -> {
+                        val safeWinIdx = weekWindowIdx.coerceIn(0, (weekWindows.size - 1).coerceAtLeast(0))
+                        val currentWeeks = weekWindows.getOrNull(safeWinIdx).orEmpty()
+                        val canPrevWin = safeWinIdx > 0
+                        val canNextWin = safeWinIdx < weekWindows.lastIndex
+                        val winLabel = if (currentWeeks.isNotEmpty()) {
+                            "${currentWeeks.first().weekStart.format(shortFmt)} – ${currentWeeks.last().weekEnd.format(shortFmt)}"
+                        } else {
+                            "Weeks"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = { weekWindowIdx = (safeWinIdx - 1).coerceAtLeast(0) },
+                                enabled = canPrevWin,
+                            ) {
+                                Icon(
+                                    imageVector = OliveIcons.ChevronLeft,
+                                    contentDescription = "Previous weeks",
+                                    tint = if (canPrevWin) palette.ink else palette.border,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Text(
+                                text = winLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.ink,
+                            )
+                            IconButton(
+                                onClick = { weekWindowIdx = (safeWinIdx + 1).coerceAtMost(weekWindows.lastIndex) },
+                                enabled = canNextWin,
+                            ) {
+                                Icon(
+                                    imageVector = OliveIcons.ChevronRight,
+                                    contentDescription = "Next weeks",
+                                    tint = if (canNextWin) palette.ink else palette.border,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
 
-                    GraphVisualMode.LINE -> OliveAnimatedLineGraph(
-                        points = monthlyPoints,
-                        minValue = 0f,
-                        maxValue = maxMonthlySpend,
-                        selectedIndex = selectedMonthIdx.coerceIn(0, (monthlyPoints.size - 1).coerceAtLeast(0)),
-                        onSelectIndex = { selectedMonthIdx = it },
-                        yAxisLabels = listOf(
-                            formatStatAmount(maxMonthlySpend.toDouble()),
-                            formatStatAmount((maxMonthlySpend / 2f).toDouble()),
-                            "0",
-                        ),
-                        animateIn = animateIn,
-                        emptyMessage = "Add expenses from any daily page to see spend trend.",
-                    )
+                        val weekPoints = remember(currentWeeks) {
+                            currentWeeks.map { w ->
+                                val topSuffix = w.topItem?.let { " · Top: $it" }.orEmpty()
+                                GraphPoint(
+                                    shortLabel = "${w.weekStart.dayOfMonth}/${w.weekStart.monthValue}",
+                                    value = if (w.entryCount > 0) w.totalAmount.toFloat() else null,
+                                    detailTitle = "${w.weekStart.format(shortFmt)} – ${w.weekEnd.format(shortFmt)}",
+                                    detailSubtitle = if (w.entryCount > 0) {
+                                        "${formatStatAmount(w.totalAmount)} · ${w.entryCount} item(s)$topSuffix"
+                                    } else {
+                                        "No expenses"
+                                    },
+                                )
+                            }
+                        }
+                        val safeWeekIdx = selectedWeekInWindowIdx.coerceIn(0, (weekPoints.size - 1).coerceAtLeast(0))
+                        val maxWeekSpend = (weekPoints.mapNotNull { it.value }.maxOrNull() ?: 1f).coerceAtLeast(1f)
+                        if (graphMode == GraphVisualMode.LINE) {
+                            OliveAnimatedLineGraph(
+                                points = weekPoints,
+                                minValue = 0f,
+                                maxValue = maxWeekSpend,
+                                selectedIndex = safeWeekIdx,
+                                onSelectIndex = { selectedWeekInWindowIdx = it },
+                                yAxisLabels = listOf(
+                                    formatStatAmount(maxWeekSpend.toDouble()),
+                                    formatStatAmount((maxWeekSpend / 2f).toDouble()),
+                                    "0",
+                                ),
+                                animateIn = animateIn,
+                                emptyMessage = "No expenses logged in this 10-week window.",
+                            )
+                        } else {
+                            OliveAnimatedBarGraph(
+                                points = weekPoints,
+                                maxValue = maxWeekSpend,
+                                minValue = 0f,
+                                selectedIndex = safeWeekIdx,
+                                onSelectIndex = { selectedWeekInWindowIdx = it },
+                                animateIn = animateIn,
+                                emptyMessage = "No expenses logged in this 10-week window.",
+                            )
+                        }
+                    }
 
-                    GraphVisualMode.BREAKDOWN -> {
+                    SpendGranularity.MONTH -> {
+                        val monthlyPoints = remember(summary.monthlyStats) {
+                            summary.monthlyStats.map { m ->
+                                GraphPoint(
+                                    shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
+                                    value = if (m.expenseCount > 0) m.expenseTotal.toFloat() else null,
+                                    detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
+                                    detailSubtitle = if (m.expenseCount > 0) {
+                                        "${formatStatAmount(m.expenseTotal)} · ${m.expenseCount} item(s)"
+                                    } else {
+                                        "No expenses"
+                                    },
+                                )
+                            }
+                        }
+                        val maxMonthlySpend = (monthlyPoints.mapNotNull { it.value }.maxOrNull() ?: 1f).coerceAtLeast(1f)
+                        if (graphMode == GraphVisualMode.LINE) {
+                            OliveAnimatedLineGraph(
+                                points = monthlyPoints,
+                                minValue = 0f,
+                                maxValue = maxMonthlySpend,
+                                selectedIndex = selectedMonthIdx.coerceIn(0, (monthlyPoints.size - 1).coerceAtLeast(0)),
+                                onSelectIndex = { selectedMonthIdx = it },
+                                yAxisLabels = listOf(
+                                    formatStatAmount(maxMonthlySpend.toDouble()),
+                                    formatStatAmount((maxMonthlySpend / 2f).toDouble()),
+                                    "0",
+                                ),
+                                animateIn = animateIn,
+                                emptyMessage = "Add expenses from any daily page to see monthly trend.",
+                            )
+                        } else {
+                            OliveAnimatedBarGraph(
+                                points = monthlyPoints,
+                                maxValue = maxMonthlySpend,
+                                minValue = 0f,
+                                selectedIndex = selectedMonthIdx.coerceIn(0, (monthlyPoints.size - 1).coerceAtLeast(0)),
+                                onSelectIndex = { selectedMonthIdx = it },
+                                animateIn = animateIn,
+                                emptyMessage = "Add expenses from any daily page to see monthly bars.",
+                            )
+                        }
+                    }
+
+                    SpendGranularity.ITEMS -> {
                         if (summary.topExpenseItems.isEmpty()) {
                             Text(
                                 text = "No expense items recorded yet.",
@@ -1346,12 +1621,14 @@ private fun ExpensesTabContent(
                             )
                         } else {
                             val topItems = summary.topExpenseItems.take(10)
+                            val grandTotal = summary.totalExpensesAmount.coerceAtLeast(1.0)
                             val maxItemTotal = (topItems.maxOfOrNull { it.totalAmount } ?: 1.0).coerceAtLeast(1.0)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 topItems.forEach { item ->
+                                    val sharePct = ((item.totalAmount / grandTotal) * 100.0).roundToInt()
                                     OliveLabeledBarRow(
                                         label = item.itemName,
-                                        valueText = "${formatStatAmount(item.totalAmount)} (${item.entryCount}x)",
+                                        valueText = "${formatStatAmount(item.totalAmount)} · $sharePct% (${item.entryCount}x)",
                                         fraction = (item.totalAmount / maxItemTotal).toFloat().coerceIn(0f, 1f),
                                         animateIn = animateIn,
                                     )
@@ -1363,7 +1640,47 @@ private fun ExpensesTabContent(
             }
         }
 
-        // Daily Expense Entries Log (tap day to open Daily Page)
+        // Day-of-Week Spend Pattern (Mon..Sun)
+        if (summary.totalExpenseEntries > 0) {
+            PaperCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Spend by Weekday",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                    )
+                    val dowPoints = remember(summary.dayOfWeekExpenses) {
+                        summary.dayOfWeekExpenses.map { d ->
+                            GraphPoint(
+                                shortLabel = d.shortLabel,
+                                value = if (d.entryCount > 0) d.totalAmount.toFloat() else null,
+                                detailTitle = d.fullLabel,
+                                detailSubtitle = if (d.entryCount > 0) {
+                                    "${formatStatAmount(d.totalAmount)} · ${d.entryCount} item(s)"
+                                } else {
+                                    "No expenses"
+                                },
+                            )
+                        }
+                    }
+                    val maxDow = (dowPoints.mapNotNull { it.value }.maxOrNull() ?: 1f).coerceAtLeast(1f)
+                    OliveAnimatedBarGraph(
+                        points = dowPoints,
+                        maxValue = maxDow,
+                        minValue = 0f,
+                        selectedIndex = selectedDowIdx.coerceIn(0, (dowPoints.size - 1).coerceAtLeast(0)),
+                        onSelectIndex = { selectedDowIdx = it },
+                        animateIn = animateIn,
+                        emptyMessage = "No weekday expense pattern yet.",
+                    )
+                }
+            }
+        }
+
+        // Detailed Breakdown Switcher: Daily | Weekly | Monthly
         if (summary.expenseDaysList.isEmpty()) {
             PaperCard {
                 Text(
@@ -1374,62 +1691,152 @@ private fun ExpensesTabContent(
                 )
             }
         } else {
-            Text(
-                text = "Daily Expense Log (${summary.expenseDaysList.size} day(s))",
-                style = MaterialTheme.typography.titleSmall,
-                color = palette.mutedInk,
-            )
-            summary.expenseDaysList.forEach { day ->
-                PaperCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenDailyEntry(OliveDate2027.formatIso(day.date)) },
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Breakdown",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.mutedInk,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SpendLogView.entries.forEach { v ->
+                        CompactFilterChip(
+                            label = v.label,
+                            selected = logView == v,
+                            onClick = { logView = v },
+                            subtle = true,
+                        )
+                    }
+                }
+            }
+
+            when (logView) {
+                SpendLogView.DAILY -> {
+                    summary.expenseDaysList.forEach { day ->
+                        PaperCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenDailyEntry(OliveDate2027.formatIso(day.date)) },
                         ) {
-                            Text(
-                                text = day.date.format(dateFmt),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = palette.ink,
-                            )
-                            Text(
-                                text = formatStatAmount(day.totalAmount),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = palette.primary,
-                            )
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = day.date.format(dateFmt),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.ink,
+                                    )
+                                    Text(
+                                        text = formatStatAmount(day.totalAmount),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.primary,
+                                    )
+                                }
+                                HairlineDivider()
+                                day.entries.forEach { exp ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = exp.item,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = palette.ink,
+                                            )
+                                            if (exp.note.isNotBlank()) {
+                                                Text(
+                                                    text = exp.note,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.mutedInk,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = formatStatAmount(exp.amount),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.mutedInk,
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        HairlineDivider()
-                        day.entries.forEach { exp ->
+                    }
+                }
+
+                SpendLogView.WEEKLY -> {
+                    val activeWeeksDesc = summary.weeklyExpenseStats.filter { it.entryCount > 0 }.asReversed()
+                    activeWeeksDesc.forEach { w ->
+                        PaperCard {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = exp.item,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        text = "${w.weekStart.format(shortFmt)} – ${w.weekEnd.format(shortFmt)}",
+                                        style = MaterialTheme.typography.titleSmall,
                                         color = palette.ink,
                                     )
-                                    if (exp.note.isNotBlank()) {
-                                        Text(
-                                            text = exp.note,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.mutedInk,
-                                        )
-                                    }
+                                    val topNote = w.topItem?.let { " · Top: $it" }.orEmpty()
+                                    Text(
+                                        text = "${w.entryCount} item(s) · ${w.activeDays} active day(s)$topNote",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedInk,
+                                    )
                                 }
                                 Text(
-                                    text = formatStatAmount(exp.amount),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.mutedInk,
+                                    text = formatStatAmount(w.totalAmount),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = palette.primary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SpendLogView.MONTHLY -> {
+                    val activeMonthsDesc = summary.monthlyStats.filter { it.expenseCount > 0 }.asReversed()
+                    val grandTotal = summary.totalExpensesAmount.coerceAtLeast(1.0)
+                    activeMonthsDesc.forEach { m ->
+                        val sharePct = ((m.expenseTotal / grandTotal) * 100.0).roundToInt()
+                        PaperCard {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = OliveDate2027.formatMonthYear(m.yearMonth),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.ink,
+                                    )
+                                    Text(
+                                        text = "${m.expenseCount} item(s) · $sharePct% of total spend",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.mutedInk,
+                                    )
+                                }
+                                Text(
+                                    text = formatStatAmount(m.expenseTotal),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = palette.primary,
                                 )
                             }
                         }
@@ -1438,6 +1845,152 @@ private fun ExpensesTabContent(
             }
         }
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+private fun spendDeltaLabel(current: Double, previous: Double, label: String): String {
+    if (previous <= 0.0 && current <= 0.0) return "No spend yet"
+    if (previous <= 0.0) return "$label: 0"
+    val diffPct = (((current - previous) / previous) * 100.0).roundToInt()
+    val sign = if (diffPct > 0) "+" else ""
+    return "$sign$diffPct% vs $label"
+}
+
+@Composable
+private fun HabitMoodSpendCorrelationCard(
+    summary: StatisticsSummary,
+    animateIn: Boolean,
+) {
+    val palette = LocalOlivePalette.current
+    val corr = summary.moodSpendCorrelation
+    val hasMoodSpendData = corr.goodMoodAvgSpend != null || corr.lowMoodAvgSpend != null ||
+        corr.goodMoodAvgHabitStars != null || corr.lowMoodAvgHabitStars != null
+    val hasHabitImpacts = summary.habitImpacts.any {
+        it.highDaysAvgMood != null || it.highDaysAvgSpend != null
+    }
+    if (!hasMoodSpendData && !hasHabitImpacts) return
+
+    PaperCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column {
+                Text(
+                    text = "Habit × Mood & Spend",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.ink,
+                )
+                Text(
+                    text = "Factual patterns across your rated days",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedInk,
+                )
+            }
+
+            if (corr.goodMoodAvgHabitStars != null || corr.lowMoodAvgHabitStars != null) {
+                HairlineDivider()
+                Text(
+                    text = "Mood vs Habit Score",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.ink,
+                )
+                corr.goodMoodAvgHabitStars?.let { good ->
+                    OliveLabeledBarRow(
+                        label = "Great days (4–5/5 · ${corr.goodMoodDaysCount}d)",
+                        valueText = String.format(Locale.US, "Avg %.1f ★", good),
+                        fraction = (good / 5f).coerceIn(0f, 1f),
+                        animateIn = animateIn,
+                    )
+                }
+                corr.lowMoodAvgHabitStars?.let { low ->
+                    OliveLabeledBarRow(
+                        label = "Lower mood days (1–3/5 · ${corr.lowMoodDaysCount}d)",
+                        valueText = String.format(Locale.US, "Avg %.1f ★", low),
+                        fraction = (low / 5f).coerceIn(0f, 1f),
+                        animateIn = animateIn,
+                    )
+                }
+            }
+
+            if (corr.goodMoodAvgSpend != null || corr.lowMoodAvgSpend != null) {
+                HairlineDivider()
+                Text(
+                    text = "Mood vs Daily Spend",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.ink,
+                )
+                val maxSpend = maxOf(corr.goodMoodAvgSpend ?: 0.0, corr.lowMoodAvgSpend ?: 0.0)
+                    .coerceAtLeast(1.0)
+                corr.goodMoodAvgSpend?.let { goodSpend ->
+                    OliveLabeledBarRow(
+                        label = "Good mood days (4–5/5)",
+                        valueText = "${formatStatAmount(goodSpend)} / day",
+                        fraction = (goodSpend / maxSpend).toFloat().coerceIn(0f, 1f),
+                        animateIn = animateIn,
+                    )
+                }
+                corr.lowMoodAvgSpend?.let { lowSpend ->
+                    OliveLabeledBarRow(
+                        label = "Lower mood days (1–3/5)",
+                        valueText = "${formatStatAmount(lowSpend)} / day",
+                        fraction = (lowSpend / maxSpend).toFloat().coerceIn(0f, 1f),
+                        animateIn = animateIn,
+                    )
+                }
+            }
+
+            val relevantImpacts = summary.habitImpacts.filter {
+                it.highDaysAvgMood != null || it.highDaysAvgSpend != null
+            }
+            if (relevantImpacts.isNotEmpty()) {
+                HairlineDivider()
+                Text(
+                    text = "High-Habit Days (≥ 4★)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.ink,
+                )
+                relevantImpacts.forEach { impact ->
+                    val moodPart = when {
+                        impact.highDaysAvgMood != null && impact.otherDaysAvgMood != null ->
+                            String.format(
+                                Locale.US,
+                                "Mood %.1f vs %.1f",
+                                impact.highDaysAvgMood,
+                                impact.otherDaysAvgMood,
+                            )
+                        impact.highDaysAvgMood != null ->
+                            String.format(Locale.US, "Mood %.1f/5", impact.highDaysAvgMood)
+                        else -> null
+                    }
+                    val spendPart = when {
+                        impact.highDaysAvgSpend != null && impact.otherDaysAvgSpend != null ->
+                            "Spend ${formatStatAmount(impact.highDaysAvgSpend)} vs ${formatStatAmount(impact.otherDaysAvgSpend)}"
+                        impact.highDaysAvgSpend != null ->
+                            "Spend ${formatStatAmount(impact.highDaysAvgSpend)}/d"
+                        else -> null
+                    }
+                    val detailLine = listOfNotNull(moodPart, spendPart).joinToString(" · ")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${impact.title} (${impact.highDaysCount}d)",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = palette.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = detailLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primary,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

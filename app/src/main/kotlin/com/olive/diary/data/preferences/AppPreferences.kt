@@ -26,6 +26,15 @@ class AppPreferences(context: Context) {
     private val _themeMode = MutableStateFlow(readThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    private val _autoBackupTreeUri = MutableStateFlow(prefs.getString(KEY_AUTO_BACKUP_TREE_URI, null))
+    val autoBackupTreeUri: StateFlow<String?> = _autoBackupTreeUri.asStateFlow()
+
+    private val _autoMirrorDownloads = MutableStateFlow(prefs.getBoolean(KEY_AUTO_MIRROR_DOWNLOADS, true))
+    val autoMirrorDownloads: StateFlow<Boolean> = _autoMirrorDownloads.asStateFlow()
+
+    private val _lastAutoBackupMs = MutableStateFlow(prefs.getLong(KEY_LAST_AUTO_BACKUP_MS, 0L))
+    val lastAutoBackupMs: StateFlow<Long> = _lastAutoBackupMs.asStateFlow()
+
     fun setActiveProfileId(profileId: Long) {
         prefs.edit().putLong(KEY_ACTIVE_PROFILE_ID, profileId).apply()
         _activeProfileId.value = profileId
@@ -34,6 +43,21 @@ class AppPreferences(context: Context) {
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
         _themeMode.value = mode
+    }
+
+    fun setAutoBackupTreeUri(uriString: String?) {
+        prefs.edit().putString(KEY_AUTO_BACKUP_TREE_URI, uriString).apply()
+        _autoBackupTreeUri.value = uriString
+    }
+
+    fun setAutoMirrorDownloads(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_MIRROR_DOWNLOADS, enabled).apply()
+        _autoMirrorDownloads.value = enabled
+    }
+
+    fun setLastAutoBackupMs(epochMs: Long) {
+        prefs.edit().putLong(KEY_LAST_AUTO_BACKUP_MS, epochMs).apply()
+        _lastAutoBackupMs.value = epochMs
     }
 
     fun getSecretFailedAttempts(profileId: Long): Int =
@@ -64,5 +88,8 @@ class AppPreferences(context: Context) {
         private const val PREFS_NAME = "olive_prefs"
         private const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_AUTO_BACKUP_TREE_URI = "auto_backup_tree_uri"
+        private const val KEY_AUTO_MIRROR_DOWNLOADS = "auto_mirror_downloads"
+        private const val KEY_LAST_AUTO_BACKUP_MS = "last_auto_backup_ms"
     }
 }

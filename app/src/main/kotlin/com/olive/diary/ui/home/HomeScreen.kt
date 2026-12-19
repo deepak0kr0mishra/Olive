@@ -91,6 +91,9 @@ fun HomeScreen(
     onOpenDailyEntry: (String) -> Unit,
     onOpenCustomPage: (Long) -> Unit,
     onOpenAllCustomPages: () -> Unit,
+    onOpenBookReader: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenReminders: () -> Unit,
     onOpenHabitsGoals: () -> Unit,
     onOpenStatistics: () -> Unit,
     onOpenRatingsDashboard: () -> Unit,
@@ -117,6 +120,18 @@ fun HomeScreen(
                 onAllCustomPages = {
                     scope.launch { drawerState.close() }
                     onOpenAllCustomPages()
+                },
+                onBookReader = {
+                    scope.launch { drawerState.close() }
+                    onOpenBookReader()
+                },
+                onSearch = {
+                    scope.launch { drawerState.close() }
+                    onOpenSearch()
+                },
+                onReminders = {
+                    scope.launch { drawerState.close() }
+                    onOpenReminders()
                 },
                 onHabitsGoals = {
                     scope.launch { drawerState.close() }
@@ -658,6 +673,9 @@ private fun PinnedSlotsRow(
 private fun OliveDrawerContent(
     profileName: String,
     onAllCustomPages: () -> Unit,
+    onBookReader: () -> Unit,
+    onSearch: () -> Unit,
+    onReminders: () -> Unit,
     onHabitsGoals: () -> Unit,
     onStatistics: () -> Unit,
     onRatingsDashboard: () -> Unit,
@@ -700,6 +718,18 @@ private fun OliveDrawerContent(
             DrawerNavRow(
                 label = "All Pages",
                 onClick = onAllCustomPages,
+            )
+            DrawerNavRow(
+                label = "Book Reader",
+                onClick = onBookReader,
+            )
+            DrawerNavRow(
+                label = "Search",
+                onClick = onSearch,
+            )
+            DrawerNavRow(
+                label = "Reminders",
+                onClick = onReminders,
             )
             DrawerNavRow(
                 label = "Habits & Goals",

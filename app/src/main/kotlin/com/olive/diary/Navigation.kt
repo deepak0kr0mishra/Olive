@@ -29,6 +29,13 @@ import com.olive.diary.ui.profiles.ProfilesScreen
 import com.olive.diary.ui.profiles.ProfilesViewModel
 import com.olive.diary.ui.ratings.RatingsDashboardScreen
 import com.olive.diary.ui.ratings.RatingsDashboardViewModel
+import com.olive.diary.ui.reader.BookReaderScreen
+import com.olive.diary.ui.reader.BookReaderViewModel
+import com.olive.diary.ui.reminders.RemindersScreen
+import com.olive.diary.ui.reminders.RemindersViewModel
+import com.olive.diary.ui.search.SearchScreen
+import com.olive.diary.ui.search.SearchTarget
+import com.olive.diary.ui.search.SearchViewModel
 import com.olive.diary.ui.secret.SecretScreen
 import com.olive.diary.ui.secret.SecretViewModel
 import com.olive.diary.ui.settings.SettingsScreen
@@ -89,6 +96,9 @@ fun OliveNavigation(
                     onOpenDailyEntry = { dateIso -> backStack.add(DailyEditor(dateIso)) },
                     onOpenCustomPage = { pageId -> backStack.add(CustomPageEditor(pageId)) },
                     onOpenAllCustomPages = { backStack.add(CustomPagesList) },
+                    onOpenBookReader = { backStack.add(BookReader) },
+                    onOpenSearch = { backStack.add(Search) },
+                    onOpenReminders = { backStack.add(Reminders) },
                     onOpenHabitsGoals = { backStack.add(HabitsGoals) },
                     onOpenStatistics = { backStack.add(Statistics) },
                     onOpenRatingsDashboard = { backStack.add(RatingsDashboard) },
@@ -98,12 +108,9 @@ fun OliveNavigation(
             }
 
             entry<DailyEditor> { key ->
-                val vm: DailyEditorViewModel = viewModel(
-                    key = "daily_${key.dateIso}",
-                    factory = DailyEditorViewModel.Factory(repository, key.dateIso),
-                )
                 DailyEditorScreen(
-                    viewModel = vm,
+                    repository = repository,
+                    initialDateIso = key.dateIso,
                     onBack = ::popBack,
                     onOpenHabitsGoals = { backStack.add(HabitsGoals) },
                 )
@@ -215,6 +222,48 @@ fun OliveNavigation(
                 SettingsScreen(
                     viewModel = vm,
                     onBack = ::popBack,
+                )
+            }
+
+            entry<BookReader> {
+                val vm: BookReaderViewModel = viewModel(
+                    key = "book_reader",
+                    factory = BookReaderViewModel.Factory(repository),
+                )
+                BookReaderScreen(
+                    viewModel = vm,
+                    onBack = ::popBack,
+                    onEditDate = { dateIso -> backStack.add(DailyEditor(dateIso)) },
+                )
+            }
+
+            entry<Reminders> {
+                val vm: RemindersViewModel = viewModel(
+                    key = "reminders",
+                    factory = RemindersViewModel.Factory(repository),
+                )
+                RemindersScreen(
+                    viewModel = vm,
+                    onBack = ::popBack,
+                )
+            }
+
+            entry<Search> {
+                val vm: SearchViewModel = viewModel(
+                    key = "search",
+                    factory = SearchViewModel.Factory(repository),
+                )
+                SearchScreen(
+                    viewModel = vm,
+                    onBack = ::popBack,
+                    onOpenTarget = { target ->
+                        when (target) {
+                            is SearchTarget.DailyPage -> backStack.add(DailyEditor(target.dateIso))
+                            is SearchTarget.CustomPage -> backStack.add(CustomPageEditor(target.pageId))
+                            SearchTarget.HabitsGoals -> backStack.add(HabitsGoals)
+                            SearchTarget.Reminders -> backStack.add(Reminders)
+                        }
+                    },
                 )
             }
         },

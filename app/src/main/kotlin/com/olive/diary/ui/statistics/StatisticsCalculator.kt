@@ -9,9 +9,13 @@ import com.olive.diary.data.local.entity.HabitRatingEntity
 import com.olive.diary.data.model.PageBlock
 import com.olive.diary.data.model.PageDocument
 import com.olive.diary.ui.components.OliveDate2027
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+import java.util.Locale
 
 data class DayActivityDetail(
     val date: LocalDate,
@@ -60,6 +64,23 @@ data class ExpenseDaySummary(
     val entries: List<ExpenseEntity>,
 )
 
+data class WeeklyExpenseStatistic(
+    val weekStart: LocalDate,
+    val weekEnd: LocalDate,
+    val totalAmount: Double,
+    val entryCount: Int,
+    val activeDays: Int,
+    val topItem: String? = null,
+)
+
+data class DayOfWeekExpenseStatistic(
+    val dayOfWeek: DayOfWeek,
+    val shortLabel: String,
+    val fullLabel: String,
+    val totalAmount: Double,
+    val entryCount: Int,
+)
+
 data class HabitStatistic(
     val habitId: Long,
     val title: String,
@@ -92,6 +113,25 @@ data class GoalStatistic(
     val chronologicalSeries: List<Pair<LocalDate, Int>> = emptyList(),
 )
 
+data class HabitImpactInsight(
+    val habitId: Long,
+    val title: String,
+    val highDaysCount: Int,
+    val highDaysAvgMood: Float?,
+    val otherDaysAvgMood: Float?,
+    val highDaysAvgSpend: Double?,
+    val otherDaysAvgSpend: Double?,
+)
+
+data class MoodSpendCorrelation(
+    val goodMoodDaysCount: Int = 0,
+    val goodMoodAvgSpend: Double? = null,
+    val lowMoodDaysCount: Int = 0,
+    val lowMoodAvgSpend: Double? = null,
+    val goodMoodAvgHabitStars: Float? = null,
+    val lowMoodAvgHabitStars: Float? = null,
+)
+
 data class StatisticsSummary(
     val daysWrittenCount: Int = 0,
     val totalWords: Int = 0,
@@ -120,9 +160,20 @@ data class StatisticsSummary(
     val totalExpenseEntries: Int = 0,
     val expenseDaysCount: Int = 0,
     val avgSpendPerExpenseDay: Double? = null,
+    val avgWeeklySpendActive: Double? = null,
+    val avgMonthlySpendActive: Double? = null,
+    val thisWeekSpend: Double = 0.0,
+    val prevWeekSpend: Double = 0.0,
+    val thisMonthSpend: Double = 0.0,
+    val prevMonthSpend: Double = 0.0,
+    val referenceDate: LocalDate = OliveDate2027.todayClampedTo2027(),
     val highestSpendDay: ExpenseDaySummary? = null,
     val topExpenseItems: List<ExpenseItemStatistic> = emptyList(),
     val expenseDaysList: List<ExpenseDaySummary> = emptyList(),
+    val weeklyExpenseStats: List<WeeklyExpenseStatistic> = emptyList(),
+    val dayOfWeekExpenses: List<DayOfWeekExpenseStatistic> = emptyList(),
+    val habitImpacts: List<HabitImpactInsight> = emptyList(),
+    val moodSpendCorrelation: MoodSpendCorrelation = MoodSpendCorrelation(),
 )
 
 /** Pure aggregation engine computing 2027 writing, rating, habit, and goal statistics. */
@@ -347,6 +398,117 @@ object StatisticsCalculator {
             }
             .sortedByDescending { it.totalAmount }
 
+        // Weekly expense series across the full span (Monday -> Sunday)
+        val firstWeekMonday = OliveDate2027.MIN_DATE.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val lastWeekMonday = OliveDate2027.MAX_DATE.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val expensesByWeekStart = expenses.groupBy { exp ->
+            OliveDate2027.parse2027Date(exp.dateIso).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        }
+        val weeklyExpenseStats = buildList {
+            var cursor = firstWeekMonday
+            while (!cursor.isAfter(lastWeekMonday)) {
+                val weekEntries = expensesByWeekStart[cursor].orEmpty()
+                val topItem = weekEntries
+                    .groupBy { it.item.trim().lowercase() }
+                    .values
+                    .maxByOrNull { grp -> grp.sumOf { it.amount } }
+                    ?.firstOrNull()
+                    ?.item
+                    ?.trim()
+                add(
+                    WeeklyExpenseStatistic(
+                        weekStart = cursor,
+                        weekEnd = cursor.plusDays(6),
+                        totalAmount = weekEntries.sumOf { it.amount },
+                        entryCount = weekEntries.size,
+                        activeDays = weekEntries.map { it.dateIso }.distinct().size,
+                        topItem = topItem,
+                    ),
+                )
+                cursor = cursor.plusWeeks(1)
+            }
+        }
+
+        val activeWeeks = weeklyExpenseStats.filter { it.entryCount > 0 }
+        val activeMonths = monthlyStats.filter { it.expenseCount > 0 }
+        val thisWeekStart = today2027.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val prevWeekStart = thisWeekStart.minusWeeks(1)
+        val thisYm = YearMonth.from(today2027)
+        val prevYm = thisYm.minusMonths(1)
+
+        val dayOfWeekExpenses = DayOfWeek.entries.map { dow ->
+            val matching = expenses.filter { OliveDate2027.parse2027Date(it.dateIso).dayOfWeek == dow }
+            DayOfWeekExpenseStatistic(
+                dayOfWeek = dow,
+                shortLabel = dow.getDisplayName(TextStyle.SHORT, Locale.getDefault()).take(3),
+                fullLabel = dow.getDisplayName(TextStyle.FULL, Locale.getDefault()),
+                totalAmount = matching.sumOf { it.amount },
+                entryCount = matching.size,
+            )
+        }
+
+        // Habit x Mood & Spend Correlations (100% local math)
+        val ratedDayEntries = dayDetails.values.filter { it.dayRating != null }
+        val habitImpacts = habits.mapNotNull { habit ->
+            val ratings = habitRatingsByHabit[habit.id].orEmpty()
+            if (ratings.isEmpty()) return@mapNotNull null
+            val highDates = ratings.filter { it.rating >= 4 }
+                .map { OliveDate2027.parse2027Date(it.dateIso) }
+                .toSet()
+            val lowHabitDates = ratings.filter { it.rating < 4 }
+                .map { OliveDate2027.parse2027Date(it.dateIso) }
+                .toSet()
+
+            val highMoods = ratedDayEntries.filter { it.date in highDates }.mapNotNull { it.dayRating }
+            val otherMoodBase = if (lowHabitDates.isNotEmpty()) {
+                ratedDayEntries.filter { it.date in lowHabitDates }
+            } else {
+                ratedDayEntries.filter { it.date !in highDates }
+            }
+            val otherMoods = otherMoodBase.mapNotNull { it.dayRating }
+
+            val highSpendDays = highDates.mapNotNull { d -> dayDetails[d] }.filter { it.expenseCount > 0 || it.dayRating != null || it.hasWriting }
+            val otherSpendDays = (if (lowHabitDates.isNotEmpty()) lowHabitDates else dayDetails.keys - highDates)
+                .mapNotNull { d -> dayDetails[d] }
+                .filter { it.expenseCount > 0 || it.dayRating != null || it.hasWriting }
+
+            HabitImpactInsight(
+                habitId = habit.id,
+                title = habit.title,
+                highDaysCount = highDates.size,
+                highDaysAvgMood = if (highMoods.isEmpty()) null else highMoods.average().toFloat(),
+                otherDaysAvgMood = if (otherMoods.isEmpty()) null else otherMoods.average().toFloat(),
+                highDaysAvgSpend = if (highSpendDays.isEmpty() || totalExpenseEntriesOrZero(highSpendDays) == 0) {
+                    null
+                } else {
+                    highSpendDays.sumOf { it.expenseTotal } / highSpendDays.size
+                },
+                otherDaysAvgSpend = if (otherSpendDays.isEmpty() || totalExpenseEntriesOrZero(otherSpendDays) == 0) {
+                    null
+                } else {
+                    otherSpendDays.sumOf { it.expenseTotal } / otherSpendDays.size
+                },
+            )
+        }
+
+        val goodMoodDays = ratedDayEntries.filter { (it.dayRating ?: 0) >= 4 }
+        val lowMoodDays = ratedDayEntries.filter { (it.dayRating ?: 0) in 1..3 }
+        val goodHabitStars = goodMoodDays.mapNotNull { it.habitAvgStars }
+        val lowHabitStars = lowMoodDays.mapNotNull { it.habitAvgStars }
+        val hasAnySpendOnRatedDays = ratedDayEntries.any { it.expenseCount > 0 }
+        val moodSpendCorrelation = MoodSpendCorrelation(
+            goodMoodDaysCount = goodMoodDays.size,
+            goodMoodAvgSpend = if (!hasAnySpendOnRatedDays || goodMoodDays.isEmpty()) null else {
+                goodMoodDays.sumOf { it.expenseTotal } / goodMoodDays.size
+            },
+            lowMoodDaysCount = lowMoodDays.size,
+            lowMoodAvgSpend = if (!hasAnySpendOnRatedDays || lowMoodDays.isEmpty()) null else {
+                lowMoodDays.sumOf { it.expenseTotal } / lowMoodDays.size
+            },
+            goodMoodAvgHabitStars = if (goodHabitStars.isEmpty()) null else goodHabitStars.average().toFloat(),
+            lowMoodAvgHabitStars = if (lowHabitStars.isEmpty()) null else lowHabitStars.average().toFloat(),
+        )
+
         return StatisticsSummary(
             daysWrittenCount = daysWritten,
             totalWords = totalWords,
@@ -375,9 +537,23 @@ object StatisticsCalculator {
             totalExpenseEntries = expenses.size,
             expenseDaysCount = expenseDaysList.size,
             avgSpendPerExpenseDay = if (expenseDaysList.isEmpty()) null else totalExpensesAmount / expenseDaysList.size,
+            avgWeeklySpendActive = if (activeWeeks.isEmpty()) null else totalExpensesAmount / activeWeeks.size,
+            avgMonthlySpendActive = if (activeMonths.isEmpty()) null else totalExpensesAmount / activeMonths.size,
+            thisWeekSpend = expensesByWeekStart[thisWeekStart].orEmpty().sumOf { it.amount },
+            prevWeekSpend = expensesByWeekStart[prevWeekStart].orEmpty().sumOf { it.amount },
+            thisMonthSpend = monthlyStats.firstOrNull { it.yearMonth == thisYm }?.expenseTotal ?: 0.0,
+            prevMonthSpend = monthlyStats.firstOrNull { it.yearMonth == prevYm }?.expenseTotal ?: 0.0,
+            referenceDate = today2027,
             highestSpendDay = expenseDaysList.maxByOrNull { it.totalAmount },
             topExpenseItems = topExpenseItems,
             expenseDaysList = expenseDaysList,
+            weeklyExpenseStats = weeklyExpenseStats,
+            dayOfWeekExpenses = dayOfWeekExpenses,
+            habitImpacts = habitImpacts,
+            moodSpendCorrelation = moodSpendCorrelation,
         )
     }
+
+    private fun totalExpenseEntriesOrZero(days: List<DayActivityDetail>): Int =
+        days.sumOf { it.expenseCount }
 }

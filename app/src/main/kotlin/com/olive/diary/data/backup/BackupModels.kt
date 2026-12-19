@@ -27,6 +27,7 @@ data class BackupProfile(
     val habits: List<BackupHabit> = emptyList(),
     val goals: List<BackupGoal> = emptyList(),
     val expenses: List<BackupExpense> = emptyList(),
+    val reminders: List<BackupReminder> = emptyList(),
 )
 
 @Serializable
@@ -75,6 +76,18 @@ data class BackupExpense(
     val note: String = "",
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class BackupReminder(
+    val title: String,
+    val note: String = "",
+    val dateIso: String,
+    val hour: Int,
+    val minute: Int,
+    val triggerAtMillis: Long,
+    val isEnabled: Boolean = true,
+    val createdAt: Long = 0L,
 )
 
 /** Optional passphrase-encrypted envelope wrapping a serialized [OliveBackup] JSON payload. */

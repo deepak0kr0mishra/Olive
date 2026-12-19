@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 /** Calendar and formatting utilities spanning Dec 2026 through Jan 2028 (427 days). */
@@ -39,6 +40,12 @@ object OliveDate2027 {
         val parsed = runCatching { LocalDate.parse(dateIso, isoFormatter) }.getOrNull()
         return parsed?.coerceIn(MIN_DATE, MAX_DATE) ?: MIN_DATE
     }
+
+    fun dayIndex(date: LocalDate): Int =
+        ChronoUnit.DAYS.between(MIN_DATE, date.coerceIn(MIN_DATE, MAX_DATE)).toInt()
+
+    fun dateAtIndex(index: Int): LocalDate =
+        MIN_DATE.plusDays(index.toLong().coerceIn(0L, (TOTAL_DAYS - 1).toLong()))
 
     fun stepMonth(current: YearMonth, delta: Int): YearMonth {
         val idx = ALL_MONTHS.indexOf(current).let { if (it == -1) 1 else it }

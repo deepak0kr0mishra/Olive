@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,9 +40,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +57,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.olive.diary.data.local.entity.ExpenseEntity
+import com.olive.diary.data.repository.OliveRepository
 import com.olive.diary.ui.components.AnimatedStarRatingRow
 import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveDate2027
@@ -63,12 +69,62 @@ import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.components.RichPaperEditorBody
 import com.olive.diary.ui.components.SaveStatusLabel
 import com.olive.diary.ui.theme.LocalOlivePalette
+import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
 fun DailyEditorScreen(
+    repository: OliveRepository,
+    initialDateIso: String,
+    onBack: () -> Unit,
+    onOpenHabitsGoals: () -> Unit,
+) {
+    val activeProfileId by repository.activeProfileId.collectAsStateWithLifecycle()
+    val startIndex = remember(initialDateIso) {
+        OliveDate2027.dayIndex(OliveDate2027.parse2027Date(initialDateIso))
+    }
+    val pagerState = rememberPagerState(
+        initialPage = startIndex,
+        pageCount = { OliveDate2027.TOTAL_DAYS },
+    )
+    val scope = rememberCoroutineScope()
+
+    HorizontalPager(
+        state = pagerState,
+        modifier = Modifier.fillMaxSize(),
+        beyondViewportPageCount = 1,
+    ) { pageIndex ->
+        val pageDate = remember(pageIndex) { OliveDate2027.dateAtIndex(pageIndex) }
+        val pageDateIso = remember(pageDate) { OliveDate2027.formatIso(pageDate) }
+        val pageVm: DailyEditorViewModel = viewModel(
+            key = "daily_pager_${activeProfileId ?: 0L}_$pageDateIso",
+            factory = DailyEditorViewModel.Factory(repository, pageDateIso),
+        )
+        val isCurrentPage = pagerState.currentPage == pageIndex
+
+        DailyEditorPagePane(
+            viewModel = pageVm,
+            isCurrentPage = isCurrentPage,
+            canGoPrev = pageIndex > 0,
+            canGoNext = pageIndex < OliveDate2027.TOTAL_DAYS - 1,
+            onStepDay = { delta ->
+                val target = (pageIndex + delta).coerceIn(0, OliveDate2027.TOTAL_DAYS - 1)
+                scope.launch { pagerState.animateScrollToPage(target) }
+            },
+            onBack = onBack,
+            onOpenHabitsGoals = onOpenHabitsGoals,
+        )
+    }
+}
+
+@Composable
+private fun DailyEditorPagePane(
     viewModel: DailyEditorViewModel,
+    isCurrentPage: Boolean,
+    canGoPrev: Boolean,
+    canGoNext: Boolean,
+    onStepDay: (Int) -> Unit,
     onBack: () -> Unit,
     onOpenHabitsGoals: () -> Unit,
 ) {
@@ -83,7 +139,13 @@ fun DailyEditorScreen(
         onBack()
     }
 
-    BackHandler(onBack = navigateBack)
+    BackHandler(enabled = isCurrentPage, onBack = navigateBack)
+
+    LaunchedEffect(isCurrentPage) {
+        if (!isCurrentPage) {
+            viewModel.flushSave()
+        }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         viewModel.flushSave()
@@ -176,6 +238,69 @@ fun DailyEditorScreen(
                 Text(text = "Opening page…", color = palette.mutedInk)
             }
         } else {
+            // Subtle Prev / Swipe / Next day navigation strip at top of page
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surfaceCard.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = canGoPrev) {
+                            viewModel.flushSave()
+                            onStepDay(-1)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = OliveIcons.ChevronLeft,
+                        contentDescription = "Previous day",
+                        tint = if (canGoPrev) palette.ink else palette.border,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text(
+                        text = "Prev Day",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (canGoPrev) palette.ink else palette.border,
+                    )
+                }
+                Text(
+                    text = "Swipe page ⇄",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedInk,
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = canGoNext) {
+                            viewModel.flushSave()
+                            onStepDay(1)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Next Day",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (canGoNext) palette.ink else palette.border,
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = OliveIcons.ChevronRight,
+                        contentDescription = "Next day",
+                        tint = if (canGoNext) palette.ink else palette.border,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+            HairlineDivider()
+
             AnimatedVisibility(
                 visible = expensesExpanded,
                 enter = expandVertically() + fadeIn(),

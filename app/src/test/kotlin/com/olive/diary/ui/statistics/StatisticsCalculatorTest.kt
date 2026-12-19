@@ -129,5 +129,28 @@ class StatisticsCalculatorTest {
         assertEquals("Coffee", summary.topExpenseItems[1].itemName)
         assertEquals(200.0, summary.topExpenseItems[1].totalAmount, 0.01)
         assertEquals(2, summary.topExpenseItems[1].entryCount)
+
+        // Weekly, monthly & weekday spend breakdown checks (today2027 = 2027-01-12, Tue)
+        assertEquals(0.0, summary.thisWeekSpend, 0.01) // Week of Jan 11..17
+        assertEquals(450.0, summary.prevWeekSpend, 0.01) // Jan 10 (Sunday) is in week Jan 4..10
+        assertEquals(530.0, summary.thisMonthSpend, 0.01)
+        assertEquals(0.0, summary.prevMonthSpend, 0.01)
+        val jan18Week = summary.weeklyExpenseStats.first {
+            it.weekStart == LocalDate.of(2027, 1, 18)
+        }
+        assertEquals(80.0, jan18Week.totalAmount, 0.01)
+        assertEquals(1, jan18Week.entryCount)
+        assertEquals("coffee", jan18Week.topItem)
+        val sundaySpend = summary.dayOfWeekExpenses.first { it.dayOfWeek == java.time.DayOfWeek.SUNDAY }
+        assertEquals(450.0, sundaySpend.totalAmount, 0.01)
+
+        // Habit x Mood & Spend correlation checks
+        val readImpact = summary.habitImpacts.single()
+        assertEquals(2, readImpact.highDaysCount) // Jan 10 (5★) & Jan 12 (4★)
+        assertEquals(5.0f, readImpact.highDaysAvgMood!!, 0.01f) // Jan 10 has DayRating 5
+        assertEquals(3.0f, readImpact.otherDaysAvgMood!!, 0.01f) // Jan 11 has DayRating 3
+        assertEquals(450.0, summary.moodSpendCorrelation.goodMoodAvgSpend!!, 0.01) // Jan 10 (rating 5, spend 450)
+        assertEquals(0.0, summary.moodSpendCorrelation.lowMoodAvgSpend!!, 0.01) // Jan 11 (rating 3, spend 0)
+        assertEquals(5.0f, summary.moodSpendCorrelation.goodMoodAvgHabitStars!!, 0.01f)
     }
 }

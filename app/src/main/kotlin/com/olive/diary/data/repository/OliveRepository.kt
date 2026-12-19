@@ -1,6 +1,8 @@
 package com.olive.diary.data.repository
 
+import android.net.Uri
 import androidx.room.withTransaction
+import com.olive.diary.data.backup.AutoBackupManager
 import com.olive.diary.data.backup.BackupCustomPage
 import com.olive.diary.data.backup.BackupDailyEntry
 import com.olive.diary.data.backup.BackupDayRating
@@ -10,6 +12,7 @@ import com.olive.diary.data.backup.BackupHabit
 import com.olive.diary.data.backup.BackupParseResult
 import com.olive.diary.data.backup.BackupPreview
 import com.olive.diary.data.backup.BackupProfile
+import com.olive.diary.data.backup.BackupReminder
 import com.olive.diary.data.backup.OliveBackup
 import com.olive.diary.data.backup.OliveEncryptedBackupEnvelope
 import com.olive.diary.data.local.OliveDatabase
@@ -23,6 +26,7 @@ import com.olive.diary.data.local.entity.HabitEntity
 import com.olive.diary.data.local.entity.HabitRatingEntity
 import com.olive.diary.data.local.entity.PinnedSlotEntity
 import com.olive.diary.data.local.entity.ProfileEntity
+import com.olive.diary.data.local.entity.ReminderEntity
 import com.olive.diary.data.local.entity.SecretEntryEntity
 import com.olive.diary.data.local.entity.SecretPageEntity
 import com.olive.diary.data.media.MediaStorage
@@ -32,12 +36,16 @@ import com.olive.diary.data.preferences.ThemeMode
 import com.olive.diary.data.security.BackupCrypto
 import com.olive.diary.data.security.PinHasher
 import com.olive.diary.data.security.SecretCipher
+import com.olive.diary.notifications.OliveReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -73,6 +81,8 @@ class OliveRepository(
     private val secretCipher: SecretCipher,
     private val preferences: AppPreferences,
     val mediaStorage: MediaStorage? = null,
+    val autoBackupManager: AutoBackupManager? = null,
+    val reminderScheduler: OliveReminderScheduler? = null,
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val profileDao = database.profileDao()
@@ -84,8 +94,11 @@ class OliveRepository(
     private val habitDao = database.habitDao()
     private val goalDao = database.goalDao()
     private val expenseDao = database.expenseDao()
+    private val reminderDao = database.reminderDao()
 
     private val initMutex = Mutex()
+    private val autoBackupMutex = Mutex()
+    private var autoBackupJob: Job? = null
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -94,9 +107,50 @@ class OliveRepository(
 
     val activeProfileId: StateFlow<Long?> = preferences.activeProfileId
     val themeMode: StateFlow<ThemeMode> = preferences.themeMode
+    val autoBackupTreeUri: StateFlow<String?> = preferences.autoBackupTreeUri
+    val autoMirrorDownloads: StateFlow<Boolean> = preferences.autoMirrorDownloads
+    val lastAutoBackupMs: StateFlow<Long> = preferences.lastAutoBackupMs
 
     fun setThemeMode(mode: ThemeMode) {
         preferences.setThemeMode(mode)
+    }
+
+    fun setAutoBackupTree(treeUri: Uri?) {
+        if (treeUri == null) {
+            autoBackupManager?.clearTreeUri() ?: preferences.setAutoBackupTreeUri(null)
+        } else {
+            autoBackupManager?.saveTreeUriPermission(treeUri)
+                ?: preferences.setAutoBackupTreeUri(treeUri.toString())
+            scheduleAutoBackup()
+        }
+    }
+
+    fun setAutoMirrorDownloads(enabled: Boolean) {
+        preferences.setAutoMirrorDownloads(enabled)
+        if (enabled) scheduleAutoBackup()
+    }
+
+    private fun scheduleAutoBackup() {
+        val manager = autoBackupManager ?: return
+        if (!manager.hasAnySyncTarget()) return
+        autoBackupJob?.cancel()
+        autoBackupJob = appScope.launch {
+            delay(2_000L)
+            syncAutoBackupNow()
+        }
+    }
+
+    suspend fun syncAutoBackupNow(): Boolean {
+        val manager = autoBackupManager ?: return false
+        if (!manager.hasAnySyncTarget()) return false
+        return autoBackupMutex.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = exportBackup(passphrase = null)
+                    manager.syncPayload(payload)
+                }.getOrDefault(false)
+            }
+        }
     }
 
     fun observeProfiles(): Flow<List<ProfileEntity>> = profileDao.observeAll()
@@ -131,6 +185,7 @@ class OliveRepository(
         return withContext(Dispatchers.IO) {
             val id = createProfileInternal(trimmed)
             preferences.setActiveProfileId(id)
+            scheduleAutoBackup()
             id
         }
     }
@@ -140,6 +195,7 @@ class OliveRepository(
         if (trimmed.isEmpty()) return
         withContext(Dispatchers.IO) {
             profileDao.rename(profileId, trimmed)
+            scheduleAutoBackup()
         }
     }
 
@@ -158,6 +214,7 @@ class OliveRepository(
             if (preferences.activeProfileId.value == profileId && remaining.isNotEmpty()) {
                 preferences.setActiveProfileId(remaining.first().id)
             }
+            scheduleAutoBackup()
             true
         }
     }
@@ -220,6 +277,7 @@ class OliveRepository(
                     )
                 }
             }
+            scheduleAutoBackup()
         }
     }
 
@@ -246,7 +304,7 @@ class OliveRepository(
                     createdAt = now,
                     updatedAt = now,
                 ),
-            )
+            ).also { scheduleAutoBackup() }
         }
     }
 
@@ -255,6 +313,7 @@ class OliveRepository(
         if (trimmed.isEmpty()) return
         withContext(Dispatchers.IO) {
             customPageDao.updateTitle(pageId, trimmed, System.currentTimeMillis())
+            scheduleAutoBackup()
         }
     }
 
@@ -263,6 +322,7 @@ class OliveRepository(
             database.withTransaction {
                 customPageDao.updateContent(pageId, content, System.currentTimeMillis())
             }
+            scheduleAutoBackup()
         }
     }
 
@@ -271,6 +331,7 @@ class OliveRepository(
             database.withTransaction {
                 customPageDao.deleteById(pageId)
             }
+            scheduleAutoBackup()
         }
     }
 
@@ -294,6 +355,7 @@ class OliveRepository(
                     ),
                 )
             }
+            scheduleAutoBackup()
         }
     }
 
@@ -490,18 +552,24 @@ class OliveRepository(
                     title = clean,
                     createdAt = System.currentTimeMillis(),
                 ),
-            )
+            ).also { scheduleAutoBackup() }
         }
     }
 
     suspend fun renameHabit(habitId: Long, title: String) {
         val clean = title.trim()
         if (clean.isEmpty()) return
-        withContext(Dispatchers.IO) { habitDao.rename(habitId, clean) }
+        withContext(Dispatchers.IO) {
+            habitDao.rename(habitId, clean)
+            scheduleAutoBackup()
+        }
     }
 
     suspend fun deleteHabit(habitId: Long) {
-        withContext(Dispatchers.IO) { habitDao.deleteById(habitId) }
+        withContext(Dispatchers.IO) {
+            habitDao.deleteById(habitId)
+            scheduleAutoBackup()
+        }
     }
 
     suspend fun setHabitRating(profileId: Long, habitId: Long, dateIso: String, rating: Int?) {
@@ -521,6 +589,7 @@ class OliveRepository(
                     )
                 }
             }
+            scheduleAutoBackup()
         }
     }
 
@@ -556,7 +625,7 @@ class OliveRepository(
                     endDateIso = end,
                     createdAt = System.currentTimeMillis(),
                 ),
-            )
+            ).also { scheduleAutoBackup() }
         }
     }
 
@@ -572,11 +641,15 @@ class OliveRepository(
         val end = maxOf(startDateIso, endDateIso)
         withContext(Dispatchers.IO) {
             goalDao.update(goalId, clean, start, end)
+            scheduleAutoBackup()
         }
     }
 
     suspend fun deleteGoal(goalId: Long) {
-        withContext(Dispatchers.IO) { goalDao.deleteById(goalId) }
+        withContext(Dispatchers.IO) {
+            goalDao.deleteById(goalId)
+            scheduleAutoBackup()
+        }
     }
 
     suspend fun setGoalRating(profileId: Long, goalId: Long, dateIso: String, rating: Int?) {
@@ -596,6 +669,7 @@ class OliveRepository(
                     )
                 }
             }
+            scheduleAutoBackup()
         }
     }
 
@@ -629,7 +703,7 @@ class OliveRepository(
                     createdAt = now,
                     updatedAt = now,
                 ),
-            )
+            ).also { scheduleAutoBackup() }
         }
     }
 
@@ -652,12 +726,100 @@ class OliveRepository(
                 note = cleanNote,
                 updatedAt = System.currentTimeMillis(),
             )
+            scheduleAutoBackup()
         }
     }
 
     suspend fun deleteExpense(profileId: Long, expenseId: Long) {
         withContext(Dispatchers.IO) {
             expenseDao.deleteById(expenseId, profileId)
+            scheduleAutoBackup()
+        }
+    }
+
+    // --- Reminders (Offline AlarmManager + Room) ---
+
+    fun observeReminders(profileId: Long): Flow<List<ReminderEntity>> =
+        reminderDao.observeByProfile(profileId)
+
+    suspend fun createReminder(
+        profileId: Long,
+        title: String,
+        note: String,
+        dateIso: String,
+        hour: Int,
+        minute: Int,
+        triggerAtMillis: Long,
+    ): Long {
+        val cleanTitle = title.trim().ifEmpty { "Reminder" }
+        val cleanNote = note.trim()
+        val now = System.currentTimeMillis()
+        val entity = ReminderEntity(
+            profileId = profileId,
+            title = cleanTitle,
+            note = cleanNote,
+            dateIso = dateIso,
+            hour = hour.coerceIn(0, 23),
+            minute = minute.coerceIn(0, 59),
+            triggerAtMillis = triggerAtMillis,
+            isEnabled = true,
+            createdAt = now,
+        )
+        return withContext(Dispatchers.IO) {
+            val id = reminderDao.insert(entity)
+            reminderScheduler?.schedule(entity.copy(id = id))
+            scheduleAutoBackup()
+            id
+        }
+    }
+
+    suspend fun updateReminder(
+        profileId: Long,
+        reminderId: Long,
+        title: String,
+        note: String,
+        dateIso: String,
+        hour: Int,
+        minute: Int,
+        triggerAtMillis: Long,
+        isEnabled: Boolean,
+    ) {
+        val cleanTitle = title.trim().ifEmpty { "Reminder" }
+        val cleanNote = note.trim()
+        withContext(Dispatchers.IO) {
+            reminderDao.update(
+                reminderId = reminderId,
+                profileId = profileId,
+                title = cleanTitle,
+                note = cleanNote,
+                dateIso = dateIso,
+                hour = hour.coerceIn(0, 23),
+                minute = minute.coerceIn(0, 59),
+                triggerAtMillis = triggerAtMillis,
+                isEnabled = isEnabled,
+            )
+            reminderDao.getById(reminderId)?.let { reminderScheduler?.schedule(it) }
+            scheduleAutoBackup()
+        }
+    }
+
+    suspend fun toggleReminderEnabled(profileId: Long, reminderId: Long, isEnabled: Boolean) {
+        withContext(Dispatchers.IO) {
+            reminderDao.setEnabled(reminderId, profileId, isEnabled)
+            if (isEnabled) {
+                reminderDao.getById(reminderId)?.let { reminderScheduler?.schedule(it) }
+            } else {
+                reminderScheduler?.cancel(reminderId)
+            }
+            scheduleAutoBackup()
+        }
+    }
+
+    suspend fun deleteReminder(profileId: Long, reminderId: Long) {
+        withContext(Dispatchers.IO) {
+            reminderScheduler?.cancel(reminderId)
+            reminderDao.deleteById(reminderId, profileId)
+            scheduleAutoBackup()
         }
     }
 
@@ -674,6 +836,7 @@ class OliveRepository(
             val goalsByProfile = goalDao.getAll().groupBy { it.profileId }
             val goalRatingsByGoal = goalDao.getAllRatings().groupBy { it.goalId }
             val expensesByProfile = expenseDao.getAll().groupBy { it.profileId }
+            val remindersByProfile = reminderDao.getAll().groupBy { it.profileId }
 
             val backupProfiles = profiles.map { profile ->
                 val pages = pagesByProfile[profile.id].orEmpty()
@@ -730,6 +893,18 @@ class OliveRepository(
                             note = exp.note,
                             createdAt = exp.createdAt,
                             updatedAt = exp.updatedAt,
+                        )
+                    },
+                    reminders = remindersByProfile[profile.id].orEmpty().map { rem ->
+                        BackupReminder(
+                            title = rem.title,
+                            note = rem.note,
+                            dateIso = rem.dateIso,
+                            hour = rem.hour,
+                            minute = rem.minute,
+                            triggerAtMillis = rem.triggerAtMillis,
+                            isEnabled = rem.isEnabled,
+                            createdAt = rem.createdAt,
                         )
                     },
                 )
@@ -940,6 +1115,22 @@ class OliveRepository(
                                 updatedAt = exp.updatedAt,
                             ),
                         )
+                    }
+
+                    backupProfile.reminders.forEach { rem ->
+                        val remEntity = ReminderEntity(
+                            profileId = profileId,
+                            title = rem.title.trim().ifEmpty { "Reminder" },
+                            note = rem.note.trim(),
+                            dateIso = rem.dateIso,
+                            hour = rem.hour.coerceIn(0, 23),
+                            minute = rem.minute.coerceIn(0, 59),
+                            triggerAtMillis = rem.triggerAtMillis,
+                            isEnabled = rem.isEnabled,
+                            createdAt = rem.createdAt,
+                        )
+                        val newRemId = reminderDao.insert(remEntity)
+                        reminderScheduler?.schedule(remEntity.copy(id = newRemId))
                     }
                 }
 

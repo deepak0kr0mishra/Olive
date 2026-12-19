@@ -484,9 +484,11 @@ object RichTextLogic {
             if (last != null && last.end >= item.start && last.alignment == item.alignment) {
                 merged[merged.lastIndex] = last.copy(end = maxOf(last.end, item.end))
             } else if (last != null && last.end > item.start) {
-                if (last.start < item.start) {
-                    merged[merged.lastIndex] = last.copy(end = item.start)
-                    merged.add(item)
+                if (item.end > last.end) {
+                    val trimmed = item.copy(start = last.end)
+                    if (trimmed.start < trimmed.end) {
+                        merged.add(trimmed)
+                    }
                 }
             } else {
                 merged.add(item)

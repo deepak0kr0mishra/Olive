@@ -171,7 +171,7 @@ abstract class OliveDatabase : RoomDatabase() {
                         date_iso TEXT NOT NULL,
                         item TEXT NOT NULL,
                         amount REAL NOT NULL,
-                        note TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL,
                         created_at INTEGER NOT NULL,
                         updated_at INTEGER NOT NULL,
                         FOREIGN KEY(profile_id) REFERENCES profiles(id) ON UPDATE NO ACTION ON DELETE CASCADE
@@ -192,12 +192,12 @@ abstract class OliveDatabase : RoomDatabase() {
                         id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
                         profile_id INTEGER NOT NULL,
                         title TEXT NOT NULL,
-                        note TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL,
                         date_iso TEXT NOT NULL,
                         hour INTEGER NOT NULL,
                         minute INTEGER NOT NULL,
                         trigger_at_millis INTEGER NOT NULL,
-                        is_enabled INTEGER NOT NULL DEFAULT 1,
+                        is_enabled INTEGER NOT NULL,
                         created_at INTEGER NOT NULL,
                         FOREIGN KEY(profile_id) REFERENCES profiles(id) ON UPDATE NO ACTION ON DELETE CASCADE
                     )

@@ -196,4 +196,35 @@ class RichTextLogicTest {
         assertTrue(b1Whole.alignments.isEmpty())
         assertEquals(TextAlignMode.RIGHT, b2Whole.alignment)
     }
+
+    @Test
+    fun unstyledTypingInsideOrAfterBoldNewline_doesNotGetStuckBold() {
+        // Bold span covers "Title\n" (0..6); user turns Bold off and types before '\n' or starts on line 2
+        val oldText = "Title\n"
+        val oldSpans = listOf(FormatSpan(0, 6, bold = true))
+
+        val line2Style = RichTextLogic.activeStyleAtSelection(
+            spans = oldSpans,
+            selectionStart = 6,
+            selectionEnd = 6,
+            textLength = oldText.length,
+            text = oldText,
+        )
+        assertFalse(line2Style.bold)
+
+        // Typing "body" before trailing newline while Bold is OFF must split out "body" cleanly
+        val updatedSpans = RichTextLogic.adjustSpansForTextEdit(
+            oldText = oldText,
+            newText = "Titlebody\n",
+            oldSpans = oldSpans,
+            activeStyle = InlineStyle(),
+        )
+        assertEquals(
+            listOf(
+                FormatSpan(0, 5, bold = true),
+                FormatSpan(9, 10, bold = true),
+            ),
+            updatedSpans,
+        )
+    }
 }

@@ -334,6 +334,7 @@ fun RichPaperEditorBody(
                                             selectionStart = incoming.selection.start,
                                             selectionEnd = incoming.selection.end,
                                             textLength = incoming.text.length,
+                                            text = incoming.text,
                                         )
                                     }
                                 },
@@ -357,6 +358,7 @@ fun RichPaperEditorBody(
                                                 selectionStart = sel.start,
                                                 selectionEnd = sel.end,
                                                 textLength = block.text.length,
+                                                text = block.text,
                                             )
                                         }
                                     },
@@ -506,7 +508,7 @@ fun RichPaperEditorBody(
                         )
                         onDocumentChange(replaceBlock(document, block.copy(spans = updatedSpans)))
                         activeInlineStyle = RichTextLogic.activeStyleAtSelection(
-                            updatedSpans, minSel, maxSel, block.text.length,
+                            updatedSpans, minSel, maxSel, block.text.length, block.text,
                         )
                     } else {
                         activeInlineStyle = activeInlineStyle.toggled(FormatAttribute.BOLD)
@@ -532,7 +534,7 @@ fun RichPaperEditorBody(
                         )
                         onDocumentChange(replaceBlock(document, block.copy(spans = updatedSpans)))
                         activeInlineStyle = RichTextLogic.activeStyleAtSelection(
-                            updatedSpans, minSel, maxSel, block.text.length,
+                            updatedSpans, minSel, maxSel, block.text.length, block.text,
                         )
                     } else {
                         activeInlineStyle = activeInlineStyle.toggled(FormatAttribute.ITALIC)
@@ -558,7 +560,7 @@ fun RichPaperEditorBody(
                         )
                         onDocumentChange(replaceBlock(document, block.copy(spans = updatedSpans)))
                         activeInlineStyle = RichTextLogic.activeStyleAtSelection(
-                            updatedSpans, minSel, maxSel, block.text.length,
+                            updatedSpans, minSel, maxSel, block.text.length, block.text,
                         )
                     } else {
                         activeInlineStyle = activeInlineStyle.toggled(FormatAttribute.UNDERLINE)

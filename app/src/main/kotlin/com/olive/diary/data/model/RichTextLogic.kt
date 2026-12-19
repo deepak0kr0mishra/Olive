@@ -92,12 +92,17 @@ object RichTextLogic {
         selectionStart: Int,
         selectionEnd: Int,
         textLength: Int,
+        text: String = "",
     ): InlineStyle {
         val minSel = minOf(selectionStart, selectionEnd).coerceIn(0, textLength)
         val maxSel = maxOf(selectionStart, selectionEnd).coerceIn(0, textLength)
         if (minSel == maxSel) {
             if (textLength == 0) return InlineStyle()
             val probe = if (minSel > 0) minSel - 1 else 0
+            // Do not carry bold/italic/underline across a line break onto a new line.
+            if (minSel > 0 && probe < text.length && text[probe] == '\n') {
+                return InlineStyle()
+            }
             val match = spans.firstOrNull { probe >= it.start && probe < it.end }
             return if (match != null) {
                 InlineStyle(bold = match.bold, italic = match.italic, underline = match.underline)
@@ -211,9 +216,10 @@ object RichTextLogic {
             }
         }
 
-        if (insertedCount > 0 && activeStyle.hasAny()) {
+        if (insertedCount > 0) {
             val insertedEnd = prefix + insertedCount
-            // Override style for the inserted slice using activeStyle
+            // Always carve the newly inserted slice out of existing spans so unstyled typing
+            // inside or at the edge of a bold/italic span never stays stuck styled.
             val withoutInserted = mutableListOf<FormatSpan>()
             for (span in adjusted) {
                 if (span.end <= prefix || span.start >= insertedEnd) {
@@ -227,15 +233,17 @@ object RichTextLogic {
                     }
                 }
             }
-            withoutInserted.add(
-                FormatSpan(
-                    start = prefix,
-                    end = insertedEnd,
-                    bold = activeStyle.bold,
-                    italic = activeStyle.italic,
-                    underline = activeStyle.underline,
-                ),
-            )
+            if (activeStyle.hasAny()) {
+                withoutInserted.add(
+                    FormatSpan(
+                        start = prefix,
+                        end = insertedEnd,
+                        bold = activeStyle.bold,
+                        italic = activeStyle.italic,
+                        underline = activeStyle.underline,
+                    ),
+                )
+            }
             return normalizeSpans(withoutInserted, newText.length)
         }
 

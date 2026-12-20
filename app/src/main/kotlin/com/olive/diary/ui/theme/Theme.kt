@@ -90,6 +90,32 @@ private val MidnightEspressoPalette = OlivePalette(
     isDark = true,
 )
 
+private val RosePaperPalette = OlivePalette(
+    background = RoseBackground,
+    surfaceCard = RoseCardSurface,
+    primary = RosePrimary,
+    primaryMuted = RosePrimaryMuted,
+    onPrimary = Color(0xFFFAF3F4),
+    ink = RoseInk,
+    mutedInk = RoseMutedInk,
+    border = RoseBorder,
+    error = OliveErrorLight,
+    isDark = false,
+)
+
+private val CrimsonPaperPalette = OlivePalette(
+    background = CrimsonBackground,
+    surfaceCard = CrimsonCardSurface,
+    primary = CrimsonPrimary,
+    primaryMuted = CrimsonPrimaryMuted,
+    onPrimary = Color(0xFFF9F1EE),
+    ink = CrimsonInk,
+    mutedInk = CrimsonMutedInk,
+    border = CrimsonBorder,
+    error = OliveErrorLight,
+    isDark = false,
+)
+
 val LocalOlivePalette = staticCompositionLocalOf { OlivePaperPalette }
 
 fun paletteForTheme(themeMode: ThemeMode): OlivePalette = when (themeMode) {
@@ -98,6 +124,8 @@ fun paletteForTheme(themeMode: ThemeMode): OlivePalette = when (themeMode) {
     ThemeMode.WARM_CREAM -> WarmCreamPalette
     ThemeMode.SLATE_PAPER -> SlatePaperPalette
     ThemeMode.MIDNIGHT_ESPRESSO -> MidnightEspressoPalette
+    ThemeMode.ROSE_PAPER -> RosePaperPalette
+    ThemeMode.CRIMSON_PAPER -> CrimsonPaperPalette
 }
 
 @Composable

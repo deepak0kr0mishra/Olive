@@ -6,13 +6,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** The 5 calm paper and dark-charcoal themes available across Olive. */
+/** The 7 calm paper and dark-charcoal themes available across Olive. */
 enum class ThemeMode(val label: String, val subtitle: String) {
     OLIVE_PAPER("Olive Paper", "Warm off-white & olive ink"),
     DARK_CHARCOAL("Dark Charcoal", "Deep charcoal & muted sage"),
     WARM_CREAM("Warm Cream", "Sepia stationery & walnut"),
     SLATE_PAPER("Slate Paper", "Cool paper & slate blue"),
     MIDNIGHT_ESPRESSO("Midnight Espresso", "Dark espresso & warm sand"),
+    ROSE_PAPER("Rose Paper", "Soft blush paper & dusty rose ink"),
+    CRIMSON_PAPER("Terracotta Paper", "Warm parchment & crimson ink"),
 }
 
 /** Lightweight local preferences storing active profile ID, theme choice, and secret attempt counter. */
@@ -28,9 +30,6 @@ class AppPreferences(context: Context) {
 
     private val _autoBackupTreeUri = MutableStateFlow(prefs.getString(KEY_AUTO_BACKUP_TREE_URI, null))
     val autoBackupTreeUri: StateFlow<String?> = _autoBackupTreeUri.asStateFlow()
-
-    private val _autoMirrorDownloads = MutableStateFlow(prefs.getBoolean(KEY_AUTO_MIRROR_DOWNLOADS, true))
-    val autoMirrorDownloads: StateFlow<Boolean> = _autoMirrorDownloads.asStateFlow()
 
     private val _lastAutoBackupMs = MutableStateFlow(prefs.getLong(KEY_LAST_AUTO_BACKUP_MS, 0L))
     val lastAutoBackupMs: StateFlow<Long> = _lastAutoBackupMs.asStateFlow()
@@ -50,9 +49,15 @@ class AppPreferences(context: Context) {
         _autoBackupTreeUri.value = uriString
     }
 
-    fun setAutoMirrorDownloads(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AUTO_MIRROR_DOWNLOADS, enabled).apply()
-        _autoMirrorDownloads.value = enabled
+    fun getAutoBackupPassphraseEncrypted(): String? =
+        prefs.getString(KEY_AUTO_BACKUP_PASSPHRASE_ENC, null)
+
+    fun setAutoBackupPassphraseEncrypted(cipherBase64: String?) {
+        if (cipherBase64 == null) {
+            prefs.edit().remove(KEY_AUTO_BACKUP_PASSPHRASE_ENC).apply()
+        } else {
+            prefs.edit().putString(KEY_AUTO_BACKUP_PASSPHRASE_ENC, cipherBase64).apply()
+        }
     }
 
     fun setLastAutoBackupMs(epochMs: Long) {
@@ -89,7 +94,7 @@ class AppPreferences(context: Context) {
         private const val KEY_ACTIVE_PROFILE_ID = "active_profile_id"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_AUTO_BACKUP_TREE_URI = "auto_backup_tree_uri"
-        private const val KEY_AUTO_MIRROR_DOWNLOADS = "auto_mirror_downloads"
+        private const val KEY_AUTO_BACKUP_PASSPHRASE_ENC = "auto_backup_passphrase_enc"
         private const val KEY_LAST_AUTO_BACKUP_MS = "last_auto_backup_ms"
     }
 }

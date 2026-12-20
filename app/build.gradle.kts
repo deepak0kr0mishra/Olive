@@ -12,8 +12,8 @@ android {
     applicationId = "com.olive.diary"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.0.3"
+    versionCode = 5
+    versionName = "1.0.4"
   }
 
   buildTypes {
@@ -29,7 +29,7 @@ android {
   buildFeatures {
     compose = true
     aidl = false
-    buildConfig = false
+    buildConfig = true
     shaders = false
   }
 

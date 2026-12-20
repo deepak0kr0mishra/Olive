@@ -1,5 +1,6 @@
 package com.olive.diary
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -9,14 +10,33 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.olive.diary.data.repository.OliveRepository
+import com.olive.diary.ui.theme.LocalOlivePalette
 import com.olive.diary.ui.custompages.CustomPagesScreen
 import com.olive.diary.ui.custompages.CustomPagesViewModel
 import com.olive.diary.ui.editor.CustomPageEditorScreen
@@ -51,6 +71,14 @@ fun OliveNavigation(
     onSecureWindowChanged: (Boolean) -> Unit,
 ) {
     val backStack = rememberNavBackStack(Home)
+    var showLaunchBanner by rememberSaveable { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        if (showLaunchBanner) {
+            delay(2400L)
+            showLaunchBanner = false
+        }
+    }
 
     fun popBack() {
         if (backStack.size > 1) {
@@ -58,6 +86,7 @@ fun OliveNavigation(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     NavDisplay(
         backStack = backStack,
         onBack = ::popBack,
@@ -101,7 +130,6 @@ fun OliveNavigation(
                     onOpenReminders = { backStack.add(Reminders) },
                     onOpenHabitsGoals = { backStack.add(HabitsGoals) },
                     onOpenStatistics = { backStack.add(Statistics) },
-                    onOpenRatingsDashboard = { backStack.add(RatingsDashboard) },
                     onOpenSettings = { backStack.add(Settings) },
                     onOpenProfiles = { backStack.add(Profiles) },
                 )
@@ -268,4 +296,30 @@ fun OliveNavigation(
             }
         },
     )
+
+    val palette = LocalOlivePalette.current
+    AnimatedVisibility(
+        visible = showLaunchBanner,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(420)),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(top = 62.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = palette.surfaceCard,
+            border = BorderStroke(1.dp, palette.border),
+            shadowElevation = 0.dp,
+        ) {
+            Text(
+                text = "Olive · v${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.mutedInk,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
+    }
+    }
 }

@@ -16,7 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,11 +42,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +70,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -78,6 +82,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlin.math.roundToInt
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import com.olive.diary.data.media.MediaStorage
 import com.olive.diary.data.model.FormatAttribute
 import com.olive.diary.data.model.InlineStyle
@@ -678,6 +684,71 @@ fun RichPaperEditorBody(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                 )
             },
+            onInsertChecklist = {
+                showInsertDialog = false
+                val targetBlock = activeTextBlock
+                    ?: document.blocks.filterIsInstance<PageBlock.TextBlock>().lastOrNull()
+                if (targetBlock != null) {
+                    val fv = fieldValues[targetBlock.id]
+                        ?: TextFieldValue(targetBlock.text, TextRange(targetBlock.text.length))
+                    val (updatedBlock, updatedFv) = toggleLinePrefixOnBlock(targetBlock, fv, bullet = false)
+                    fieldValues[targetBlock.id] = updatedFv
+                    onDocumentChange(replaceBlock(document, updatedBlock))
+                } else {
+                    val checkBlock = PageBlock.TextBlock(text = "[ ] ")
+                    onDocumentChange(
+                        insertBlockAfterActive(document, focusedBlockId, checkBlock, appendTrailingText = false),
+                    )
+                    focusedBlockId = checkBlock.id
+                }
+            },
+            onInsertTimestamp = {
+                showInsertDialog = false
+                val stamp = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+                val targetBlock = activeTextBlock
+                    ?: document.blocks.filterIsInstance<PageBlock.TextBlock>().lastOrNull()
+                if (targetBlock != null) {
+                    val fv = fieldValues[targetBlock.id]
+                        ?: TextFieldValue(targetBlock.text, TextRange(targetBlock.text.length))
+                    val start = fv.selection.min.coerceIn(0, targetBlock.text.length)
+                    val end = fv.selection.max.coerceIn(0, targetBlock.text.length)
+                    val nextText = buildString {
+                        append(targetBlock.text.substring(0, start))
+                        append(stamp)
+                        append(targetBlock.text.substring(end))
+                    }
+                    val cursor = start + stamp.length
+                    val updatedSpans = RichTextLogic.adjustSpansForTextEdit(
+                        oldText = targetBlock.text,
+                        newText = nextText,
+                        oldSpans = targetBlock.spans,
+                        activeStyle = InlineStyle(),
+                    )
+                    val updatedAlignments = RichTextLogic.adjustAlignmentsForTextEdit(
+                        oldText = targetBlock.text,
+                        newText = nextText,
+                        baseAlignment = targetBlock.alignment,
+                        oldAlignments = targetBlock.alignments,
+                    )
+                    fieldValues[targetBlock.id] = TextFieldValue(nextText, TextRange(cursor))
+                    onDocumentChange(
+                        replaceBlock(
+                            document,
+                            targetBlock.copy(
+                                text = nextText,
+                                spans = updatedSpans,
+                                alignments = updatedAlignments,
+                            ),
+                        ),
+                    )
+                } else {
+                    val stampBlock = PageBlock.TextBlock(text = stamp)
+                    onDocumentChange(
+                        insertBlockAfterActive(document, focusedBlockId, stampBlock, appendTrailingText = false),
+                    )
+                    focusedBlockId = stampBlock.id
+                }
+            },
             onInsertDivider = {
                 showInsertDialog = false
                 onDocumentChange(
@@ -1045,7 +1116,7 @@ private fun TableBlockEditor(
                             onUpdate(block.copy(rows = block.rows.map { it.dropLast(1) }))
                         }
                     }
-                    TableMiniAction(if (showSizeControls) "Done" else "Resize") {
+                    TableMiniAction(if (showSizeControls) "Done" else "Size") {
                         showSizeControls = !showSizeControls
                     }
                     TableMiniAction("Remove", isDestructive = true, onClick = onDelete)
@@ -1053,50 +1124,96 @@ private fun TableBlockEditor(
 
                 if (showSizeControls) {
                     HairlineDivider()
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(palette.surfaceCard.copy(alpha = 0.65f))
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = "W:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedInk,
-                        )
-                        listOf(0.7f to "70%", 0.85f to "85%", 1.0f to "100%").forEach { (frac, label) ->
-                            val selected = kotlin.math.abs(widthFrac - frac) < 0.05f
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(
+                                Triple("Compact", 0.70f, 34),
+                                Triple("Balanced", 0.85f, 44),
+                                Triple("Wide", 1.00f, 40),
+                                Triple("Roomy", 1.00f, 60),
+                            ).forEach { (label, presetW, presetH) ->
+                                val selected = kotlin.math.abs(widthFrac - presetW) < 0.04f &&
+                                    kotlin.math.abs(block.rowHeightDp - presetH) <= 4
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) palette.onPrimary else palette.ink,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (selected) palette.primary else palette.background)
+                                        .border(0.5.dp, palette.border, RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            onUpdate(block.copy(widthFraction = presetW, rowHeightDp = presetH))
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
-                                text = label,
+                                text = "Width ${(widthFrac * 100).roundToInt()}%",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) palette.onPrimary else palette.ink,
+                                color = palette.mutedInk,
+                                modifier = Modifier.width(68.dp),
+                            )
+                            Slider(
+                                value = widthFrac,
+                                onValueChange = { nextW ->
+                                    onUpdate(block.copy(widthFraction = (nextW * 20).roundToInt() / 20f))
+                                },
+                                valueRange = 0.60f..1.00f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = palette.primary,
+                                    activeTrackColor = palette.primary,
+                                    inactiveTrackColor = palette.border,
+                                ),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (selected) palette.primary else palette.background)
-                                    .border(0.5.dp, palette.border, RoundedCornerShape(4.dp))
-                                    .clickable { onUpdate(block.copy(widthFraction = frac)) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .weight(1f)
+                                    .height(24.dp),
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "H:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedInk,
-                        )
-                        TableMiniAction("−") {
-                            onUpdate(block.copy(rowHeightDp = (block.rowHeightDp - 8).coerceIn(32, 96)))
-                        }
-                        Text(
-                            text = "${block.rowHeightDp}dp",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.ink,
-                        )
-                        TableMiniAction("+") {
-                            onUpdate(block.copy(rowHeightDp = (block.rowHeightDp + 8).coerceIn(32, 96)))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Row ${block.rowHeightDp}dp",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedInk,
+                                modifier = Modifier.width(68.dp),
+                            )
+                            Slider(
+                                value = block.rowHeightDp.toFloat().coerceIn(32f, 96f),
+                                onValueChange = { nextH ->
+                                    onUpdate(block.copy(rowHeightDp = nextH.roundToInt().coerceIn(32, 96)))
+                                },
+                                valueRange = 32f..96f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = palette.primary,
+                                    activeTrackColor = palette.primary,
+                                    inactiveTrackColor = palette.border,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(24.dp),
+                            )
                         }
                     }
                 }
@@ -1187,6 +1304,7 @@ private fun ImageBlockCard(
     val palette = LocalOlivePalette.current
     val density = LocalDensity.current
     var showResizeControls by remember { mutableStateOf(false) }
+    var containerWidthPx by remember { mutableFloatStateOf(900f) }
 
     val bitmap by produceState<Bitmap?>(initialValue = null, block.fileName, secretProfileId) {
         value = withContext(Dispatchers.IO) {
@@ -1206,118 +1324,182 @@ private fun ImageBlockCard(
         label = "img_height_anim",
     )
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { if (it.width > 0) containerWidthPx = it.width.toFloat() },
+    ) {
         PaperCard(
             modifier = Modifier.fillMaxWidth(animatedWidthFrac),
             cornerRadius = 8.dp,
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap!!.asImageBitmap(),
-                        contentDescription = block.caption.ifBlank { "Attached image" },
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(animatedHeight)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onPreview(bitmap!!) },
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp)
-                            .background(palette.background),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Image unavailable",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.mutedInk,
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap!!.asImageBitmap(),
+                            contentDescription = block.caption.ifBlank { "Attached image" },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(animatedHeight)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onPreview(bitmap!!) },
                         )
-                    }
-                }
-
-                if (!readOnly) {
-                    // Drag handle to resize image height directly
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pointerInput(block.id, block.heightDp) {
-                                var dragDeltaDp = 0f
-                                detectVerticalDragGestures(
-                                    onDragStart = { dragDeltaDp = 0f },
-                                    onVerticalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        dragDeltaDp += with(density) { dragAmount.toDp().value }
-                                        val nextH = (block.heightDp + dragDeltaDp.roundToInt()).coerceIn(100, 420)
-                                        if (nextH != block.heightDp) {
-                                            dragDeltaDp = 0f
-                                            onUpdate(block.copy(heightDp = nextH))
-                                        }
-                                    },
-                                )
-                            }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    } else {
                         Box(
                             modifier = Modifier
-                                .width(32.dp)
-                                .height(3.dp)
-                                .clip(CircleShape)
-                                .background(palette.border),
-                        )
+                                .fillMaxWidth()
+                                .height(120.dp)
+                                .background(palette.background),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Image unavailable",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedInk,
+                            )
+                        }
                     }
-                } else {
-                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (!readOnly) {
+                        // Obvious bottom-right corner handle: drag diagonally to resize width & height
+                        Surface(
+                            shape = RoundedCornerShape(topStart = 8.dp, bottomEnd = 6.dp),
+                            color = palette.background.copy(alpha = 0.92f),
+                            border = BorderStroke(0.8.dp, palette.border),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .pointerInput(block.id, containerWidthPx) {
+                                    var draftWidth = block.widthFraction
+                                    var draftHeightDp = block.heightDp.toFloat()
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draftWidth = block.widthFraction
+                                            draftHeightDp = block.heightDp.toFloat()
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val dw = dragAmount.x / containerWidthPx.coerceAtLeast(320f)
+                                            val dh = with(density) { dragAmount.y.toDp().value }
+                                            draftWidth = (draftWidth + dw).coerceIn(0.45f, 1.0f)
+                                            draftHeightDp = (draftHeightDp + dh).coerceIn(100f, 420f)
+                                            onUpdate(
+                                                block.copy(
+                                                    widthFraction = draftWidth,
+                                                    heightDp = draftHeightDp.roundToInt(),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                },
+                        ) {
+                            Text(
+                                text = "↘",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primary,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
 
+                Spacer(modifier = Modifier.height(8.dp))
+
                 if (!readOnly && showResizeControls) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 8.dp)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.background.copy(alpha = 0.7f))
+                            .border(0.5.dp, palette.border, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            text = "W:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedInk,
-                        )
-                        listOf(0.5f to "50%", 0.75f to "75%", 1.0f to "100%").forEach { (frac, label) ->
-                            val selected = kotlin.math.abs(targetWidthFrac - frac) < 0.05f
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(
+                                Triple("Small", 0.50f, 140),
+                                Triple("Medium", 0.75f, 220),
+                                Triple("Large", 0.90f, 300),
+                                Triple("Full", 1.00f, 340),
+                            ).forEach { (label, presetW, presetH) ->
+                                val selected = kotlin.math.abs(targetWidthFrac - presetW) < 0.05f &&
+                                    kotlin.math.abs(block.heightDp - presetH) <= 20
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) palette.onPrimary else palette.ink,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (selected) palette.primary else palette.surfaceCard)
+                                        .border(0.5.dp, palette.border, RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            onUpdate(block.copy(widthFraction = presetW, heightDp = presetH))
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
-                                text = label,
+                                text = "Width ${(targetWidthFrac * 100).roundToInt()}%",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) palette.onPrimary else palette.ink,
+                                color = palette.mutedInk,
+                                modifier = Modifier.width(68.dp),
+                            )
+                            Slider(
+                                value = targetWidthFrac,
+                                onValueChange = { nextW ->
+                                    onUpdate(block.copy(widthFraction = (nextW * 20).roundToInt() / 20f))
+                                },
+                                valueRange = 0.45f..1.00f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = palette.primary,
+                                    activeTrackColor = palette.primary,
+                                    inactiveTrackColor = palette.border,
+                                ),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (selected) palette.primary else palette.background)
-                                    .border(0.5.dp, palette.border, RoundedCornerShape(4.dp))
-                                    .clickable { onUpdate(block.copy(widthFraction = frac)) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .weight(1f)
+                                    .height(24.dp),
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "H:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedInk,
-                        )
-                        TableMiniAction("−") {
-                            onUpdate(block.copy(heightDp = (block.heightDp - 24).coerceIn(100, 420)))
-                        }
-                        Text(
-                            text = "${block.heightDp}dp",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.ink,
-                        )
-                        TableMiniAction("+") {
-                            onUpdate(block.copy(heightDp = (block.heightDp + 24).coerceIn(100, 420)))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Height ${block.heightDp}dp",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedInk,
+                                modifier = Modifier.width(68.dp),
+                            )
+                            Slider(
+                                value = block.heightDp.toFloat().coerceIn(100f, 420f),
+                                onValueChange = { nextH ->
+                                    onUpdate(block.copy(heightDp = nextH.roundToInt().coerceIn(100, 420)))
+                                },
+                                valueRange = 100f..420f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = palette.primary,
+                                    activeTrackColor = palette.primary,
+                                    inactiveTrackColor = palette.border,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(24.dp),
+                            )
                         }
                     }
                 }
@@ -1346,7 +1528,7 @@ private fun ImageBlockCard(
                     )
                     if (!readOnly) {
                         Text(
-                            text = if (showResizeControls) "Done" else "Resize",
+                            text = if (showResizeControls) "Done" else "Size",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.primary,
                             modifier = Modifier
@@ -1375,6 +1557,8 @@ private fun InsertMenuDialog(
     canInsertImage: Boolean,
     onInsertTable: () -> Unit,
     onInsertImage: () -> Unit,
+    onInsertChecklist: () -> Unit,
+    onInsertTimestamp: () -> Unit,
     onInsertDivider: () -> Unit,
     onInsertTextBlock: () -> Unit,
     onDismiss: () -> Unit,
@@ -1396,17 +1580,29 @@ private fun InsertMenuDialog(
                 InsertOptionRow(
                     icon = OliveIcons.Table,
                     title = "Table",
-                    subtitle = "Editable rows and columns",
+                    subtitle = "Quick presets or custom grid",
                     onClick = onInsertTable,
                 )
                 if (canInsertImage) {
                     InsertOptionRow(
                         icon = OliveIcons.Image,
                         title = "Image",
-                        subtitle = "Stored locally on device",
+                        subtitle = "Stored locally, drag corner or pick size",
                         onClick = onInsertImage,
                     )
                 }
+                InsertOptionRow(
+                    icon = OliveIcons.Check,
+                    title = "Checklist Item",
+                    subtitle = "Add a toggleable [ ] task",
+                    onClick = onInsertChecklist,
+                )
+                InsertOptionRow(
+                    icon = OliveIcons.Edit,
+                    title = "Time Stamp",
+                    subtitle = "Insert current time (${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))})",
+                    onClick = onInsertTimestamp,
+                )
                 InsertOptionRow(
                     icon = OliveIcons.AlignJustify,
                     title = "Divider Line",
@@ -1483,6 +1679,33 @@ private fun TableSizeDialog(
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.ink,
                 )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Quick Insert",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedInk,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(2 to 2, 3 to 2, 3 to 3, 4 to 3).forEach { (r, c) ->
+                        Text(
+                            text = "${r}×${c}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.primary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.surfaceCard)
+                                .border(0.8.dp, palette.border, RoundedCornerShape(8.dp))
+                                .clickable { onConfirm(r, c) }
+                                .padding(vertical = 8.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(14.dp))
                 StepperRow(
                     label = "Rows",

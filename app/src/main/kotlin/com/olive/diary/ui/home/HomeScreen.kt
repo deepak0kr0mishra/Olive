@@ -75,6 +75,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.olive.diary.BuildConfig
 import com.olive.diary.data.local.entity.CustomPageEntity
 import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveDate2027
@@ -96,7 +97,6 @@ fun HomeScreen(
     onOpenReminders: () -> Unit,
     onOpenHabitsGoals: () -> Unit,
     onOpenStatistics: () -> Unit,
-    onOpenRatingsDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenProfiles: () -> Unit,
 ) {
@@ -140,10 +140,6 @@ fun HomeScreen(
                 onStatistics = {
                     scope.launch { drawerState.close() }
                     onOpenStatistics()
-                },
-                onRatingsDashboard = {
-                    scope.launch { drawerState.close() }
-                    onOpenRatingsDashboard()
                 },
                 onProfiles = {
                     scope.launch { drawerState.close() }
@@ -337,12 +333,21 @@ private fun HomeTopBar(
             )
         }
 
-        Text(
-            text = "Olive 2027",
-            style = MaterialTheme.typography.titleMedium,
-            color = palette.ink,
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.align(Alignment.Center),
-        )
+        ) {
+            Text(
+                text = "Olive 2027",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.ink,
+            )
+            Text(
+                text = "v${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.mutedInk,
+            )
+        }
 
         ProfileMonogramBadge(
             name = profileName,
@@ -678,7 +683,6 @@ private fun OliveDrawerContent(
     onReminders: () -> Unit,
     onHabitsGoals: () -> Unit,
     onStatistics: () -> Unit,
-    onRatingsDashboard: () -> Unit,
     onProfiles: () -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -706,7 +710,7 @@ private fun OliveDrawerContent(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = profileName,
+                    text = "$profileName · v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedInk,
                 )
@@ -738,10 +742,6 @@ private fun OliveDrawerContent(
             DrawerNavRow(
                 label = "Statistics",
                 onClick = onStatistics,
-            )
-            DrawerNavRow(
-                label = "Day Ratings",
-                onClick = onRatingsDashboard,
             )
             DrawerNavRow(
                 label = "Profiles",

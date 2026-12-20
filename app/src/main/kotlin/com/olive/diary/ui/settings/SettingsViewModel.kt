@@ -27,14 +27,13 @@ sealed interface ImportDialogState {
 data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.OLIVE_PAPER,
     val autoBackupTreeUri: String? = null,
-    val autoMirrorDownloads: Boolean = true,
     val lastAutoBackupMs: Long = 0L,
     val statusMessage: String? = null,
     val isErrorStatus: Boolean = false,
     val importDialog: ImportDialogState = ImportDialogState.None,
 )
 
-/** ViewModel for theme switching, persistent auto-backup, and SAF-based export/import. */
+/** ViewModel for theme switching, encrypted auto-backup folder, and SAF export/import. */
 class SettingsViewModel(
     private val repository: OliveRepository,
 ) : ViewModel() {
@@ -45,22 +44,19 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> = combine(
         repository.themeMode,
         repository.autoBackupTreeUri,
-        repository.autoMirrorDownloads,
         repository.lastAutoBackupMs,
         _status,
         _importDialog,
     ) { values ->
         val themeMode = values[0] as ThemeMode
         val treeUri = values[1] as String?
-        val mirrorDownloads = values[2] as Boolean
-        val lastBackupMs = values[3] as Long
+        val lastBackupMs = values[2] as Long
         @Suppress("UNCHECKED_CAST")
-        val statusPair = values[4] as Pair<String?, Boolean>
-        val importDialog = values[5] as ImportDialogState
+        val statusPair = values[3] as Pair<String?, Boolean>
+        val importDialog = values[4] as ImportDialogState
         SettingsUiState(
             themeMode = themeMode,
             autoBackupTreeUri = treeUri,
-            autoMirrorDownloads = mirrorDownloads,
             lastAutoBackupMs = lastBackupMs,
             statusMessage = statusPair.first,
             isErrorStatus = statusPair.second,
@@ -76,42 +72,30 @@ class SettingsViewModel(
         repository.setThemeMode(mode)
     }
 
-    fun setAutoBackupFolder(treeUri: Uri) {
-        repository.setAutoBackupTree(treeUri)
+    fun configureEncryptedAutoBackup(treeUri: Uri, passphrase: String) {
+        repository.configureEncryptedAutoBackup(treeUri, passphrase)
         viewModelScope.launch {
             val ok = repository.syncAutoBackupNow()
             _status.value = if (ok) {
-                "Auto-backup folder linked and synced." to false
+                "Encrypted auto-backup folder linked and synced." to false
             } else {
-                "Auto-backup folder linked (will sync on changes)." to false
+                "Encrypted auto-backup folder linked." to false
             }
         }
     }
 
     fun clearAutoBackupFolder() {
-        repository.setAutoBackupTree(null)
+        repository.clearAutoBackupTree()
         _status.value = "Auto-backup folder unlinked." to false
-    }
-
-    fun setAutoMirrorDownloads(enabled: Boolean) {
-        repository.setAutoMirrorDownloads(enabled)
-        if (enabled) {
-            viewModelScope.launch {
-                val ok = repository.syncAutoBackupNow()
-                if (ok) {
-                    _status.value = "Synced backup to Downloads/Olive." to false
-                }
-            }
-        }
     }
 
     fun syncAutoBackupNow() {
         viewModelScope.launch {
             val ok = repository.syncAutoBackupNow()
             _status.value = if (ok) {
-                "Auto-backup synced cleanly." to false
+                "Encrypted auto-backup synced." to false
             } else {
-                "Enable Downloads auto-mirror or pick an Auto-Backup folder first." to true
+                "Link an Auto-Backup folder with a passphrase first." to true
             }
         }
     }
@@ -122,7 +106,7 @@ class SettingsViewModel(
                 repository.autoBackupManager?.readFromTree(treeUri)
             }
             if (raw.isNullOrBlank()) {
-                _status.value = "No olive-auto-backup.json found in that folder." to true
+                _status.value = "No Olive auto-backup file found in that folder." to true
             } else {
                 handleParsedBackup(raw, passphrase = null)
             }

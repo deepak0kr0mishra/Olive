@@ -1,5 +1,6 @@
 package com.olive.diary.ui.settings
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -29,8 +30,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +45,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.olive.diary.BuildConfig
 import com.olive.diary.data.preferences.ThemeMode
 import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveIcons
@@ -69,6 +69,7 @@ fun SettingsScreen(
 
     var showExportDialog by remember { mutableStateOf(false) }
     var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+    var pendingAutoBackupTreeUri by remember { mutableStateOf<Uri?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -92,7 +93,7 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
         if (uri != null) {
-            viewModel.setAutoBackupFolder(uri)
+            pendingAutoBackupTreeUri = uri
         }
     }
 
@@ -208,7 +209,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Uninstall-Safe Auto-Backup & Local Restore Section
+            // Uninstall-Safe Backup & Encrypted Folder Sync
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Backup & Uninstall Protection",
@@ -221,47 +222,10 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Olive keeps a local recovery copy outside private app storage and asks Android to keep your data on uninstall. On reinstall, restore from Downloads/Olive or your chosen folder.",
+                            text = "Olive asks Android to keep your private data on uninstall. Optionally link a folder for AES-256-GCM encrypted auto-backup—no readable diary text is ever written to Downloads.",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.mutedInk,
                         )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Auto-save to Downloads/Olive",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.ink,
-                                )
-                                val syncStatus = if (state.lastAutoBackupMs > 0L) {
-                                    val stamp = DateTimeFormatter.ofPattern("MMM d · HH:mm", Locale.getDefault())
-                                        .withZone(ZoneId.systemDefault())
-                                        .format(Instant.ofEpochMilli(state.lastAutoBackupMs))
-                                    "Last synced $stamp"
-                                } else {
-                                    "Syncs automatically after edits"
-                                }
-                                Text(
-                                    text = syncStatus,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.primary,
-                                )
-                            }
-                            Switch(
-                                checked = state.autoMirrorDownloads,
-                                onCheckedChange = viewModel::setAutoMirrorDownloads,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = palette.onPrimary,
-                                    checkedTrackColor = palette.primary,
-                                ),
-                            )
-                        }
-
-                        HairlineDivider()
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -274,30 +238,41 @@ fun SettingsScreen(
                                 border = BorderStroke(1.dp, palette.border),
                             ) {
                                 Text(
-                                    text = if (state.autoBackupTreeUri != null) "Change Folder" else "Set Backup Folder",
+                                    text = if (state.autoBackupTreeUri != null) "Change Folder" else "Set Encrypted Folder",
                                     color = palette.ink,
                                 )
                             }
-                            OutlinedButton(
-                                onClick = viewModel::syncAutoBackupNow,
-                                modifier = Modifier.weight(0.8f),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, palette.border),
-                            ) {
-                                Text("Sync Now", color = palette.primary)
+                            if (state.autoBackupTreeUri != null) {
+                                OutlinedButton(
+                                    onClick = viewModel::syncAutoBackupNow,
+                                    modifier = Modifier.weight(0.75f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, palette.border),
+                                ) {
+                                    Text("Sync Now", color = palette.primary)
+                                }
                             }
                         }
 
                         if (state.autoBackupTreeUri != null) {
+                            val syncStatus = if (state.lastAutoBackupMs > 0L) {
+                                val stamp = DateTimeFormatter.ofPattern("MMM d · HH:mm", Locale.getDefault())
+                                    .withZone(ZoneId.systemDefault())
+                                    .format(Instant.ofEpochMilli(state.lastAutoBackupMs))
+                                "Encrypted folder active · Last synced $stamp"
+                            } else {
+                                "Encrypted auto-backup folder active"
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Custom auto-backup folder linked",
+                                    text = syncStatus,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = palette.mutedInk,
+                                    color = palette.primary,
+                                    modifier = Modifier.weight(1f),
                                 )
                                 Text(
                                     text = "Unlink",
@@ -348,17 +323,28 @@ fun SettingsScreen(
                 }
             }
 
-            // 100% Offline Privacy Note
+            // 100% Offline Privacy Note & App Version
             PaperCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = "100% Offline & Private",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = palette.ink,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "100% Offline & Private",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.ink,
+                        )
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primary,
+                        )
+                    }
                     Text(
                         text = "All entries, habits, goals, images, and encrypted secret pages stay strictly on this device with zero internet permissions.",
                         style = MaterialTheme.typography.bodySmall,
@@ -398,6 +384,70 @@ fun SettingsScreen(
                 onConfirm = { viewModel.confirmRestore(dialog.preview) },
                 onDismiss = viewModel::dismissImportDialog,
             )
+        }
+    }
+
+    pendingAutoBackupTreeUri?.let { treeUri ->
+        AutoBackupPassphraseDialog(
+            onConfirm = { passphrase ->
+                pendingAutoBackupTreeUri = null
+                viewModel.configureEncryptedAutoBackup(treeUri, passphrase)
+            },
+            onDismiss = { pendingAutoBackupTreeUri = null },
+        )
+    }
+}
+
+@Composable
+private fun AutoBackupPassphraseDialog(
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    var passphrase by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = palette.background,
+            border = BorderStroke(1.dp, palette.border),
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = "Encrypt Auto-Backup Folder",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.ink,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Choose a passphrase (at least 4 characters). Olive encrypts your folder backup with AES-256-GCM so no readable diary text is stored.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedInk,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Encryption passphrase") },
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = palette.mutedInk)
+                    }
+                    TextButton(
+                        onClick = { onConfirm(passphrase) },
+                        enabled = passphrase.trim().length >= 4,
+                    ) {
+                        Text("Enable", color = palette.primary)
+                    }
+                }
+            }
         }
     }
 }

@@ -89,7 +89,7 @@ class RichTextLogicTest {
     @Test
     fun fontsAndThemes_matchRequestedCounts() {
         assertEquals(10, OliveWritingFont.entries.size)
-        assertEquals(5, ThemeMode.entries.size)
+        assertEquals(7, ThemeMode.entries.size)
     }
 
     @Test

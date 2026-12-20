@@ -108,26 +108,27 @@ class OliveRepository(
     val activeProfileId: StateFlow<Long?> = preferences.activeProfileId
     val themeMode: StateFlow<ThemeMode> = preferences.themeMode
     val autoBackupTreeUri: StateFlow<String?> = preferences.autoBackupTreeUri
-    val autoMirrorDownloads: StateFlow<Boolean> = preferences.autoMirrorDownloads
     val lastAutoBackupMs: StateFlow<Long> = preferences.lastAutoBackupMs
 
     fun setThemeMode(mode: ThemeMode) {
         preferences.setThemeMode(mode)
     }
 
-    fun setAutoBackupTree(treeUri: Uri?) {
-        if (treeUri == null) {
-            autoBackupManager?.clearTreeUri() ?: preferences.setAutoBackupTreeUri(null)
-        } else {
-            autoBackupManager?.saveTreeUriPermission(treeUri)
-                ?: preferences.setAutoBackupTreeUri(treeUri.toString())
-            scheduleAutoBackup()
-        }
+    fun configureEncryptedAutoBackup(treeUri: Uri, passphrase: String) {
+        val trimmed = passphrase.trim()
+        if (trimmed.isEmpty()) return
+        val encPass = secretCipher.encrypt(AUTO_BACKUP_KEY_SLOT, trimmed)
+        preferences.setAutoBackupPassphraseEncrypted(encPass)
+        autoBackupManager?.saveTreeUriPermission(treeUri)
+            ?: preferences.setAutoBackupTreeUri(treeUri.toString())
+        scheduleAutoBackup()
     }
 
-    fun setAutoMirrorDownloads(enabled: Boolean) {
-        preferences.setAutoMirrorDownloads(enabled)
-        if (enabled) scheduleAutoBackup()
+    fun clearAutoBackupTree() {
+        autoBackupManager?.clearTreeUri() ?: run {
+            preferences.setAutoBackupTreeUri(null)
+            preferences.setAutoBackupPassphraseEncrypted(null)
+        }
     }
 
     private fun scheduleAutoBackup() {
@@ -143,11 +144,16 @@ class OliveRepository(
     suspend fun syncAutoBackupNow(): Boolean {
         val manager = autoBackupManager ?: return false
         if (!manager.hasAnySyncTarget()) return false
+        val encPass = preferences.getAutoBackupPassphraseEncrypted() ?: return false
+        val passphrase = runCatching {
+            secretCipher.decrypt(AUTO_BACKUP_KEY_SLOT, encPass)
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+
         return autoBackupMutex.withLock {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val payload = exportBackup(passphrase = null)
-                    manager.syncPayload(payload)
+                    val encryptedPayload = exportBackup(passphrase = passphrase)
+                    manager.syncPayload(encryptedPayload)
                 }.getOrDefault(false)
             }
         }
@@ -1158,5 +1164,6 @@ class OliveRepository(
     companion object {
         const val DEFAULT_PROFILE_NAME = "Personal"
         val DEFAULT_CUSTOM_PAGES = listOf("Wish List", "To Buy", "To Learn")
+        private const val AUTO_BACKUP_KEY_SLOT = 0L
     }
 }

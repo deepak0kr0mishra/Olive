@@ -3,9 +3,12 @@ package com.olive.diary.data.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.KeyStore
@@ -55,7 +58,8 @@ class MediaStorage(private val context: Context) {
             if (!file.exists()) return null
             file.readBytes()
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        return applyExifOrientation(bytes, decoded)
     }
 
     fun deleteImage(fileName: String, isSecret: Boolean = false) {
@@ -98,14 +102,51 @@ class MediaStorage(private val context: Context) {
         val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
             ?: return rawBytes
+        val oriented = applyExifOrientation(rawBytes, decoded)
         return try {
             val out = ByteArrayOutputStream()
-            decoded.compress(Bitmap.CompressFormat.JPEG, 86, out)
+            oriented.compress(Bitmap.CompressFormat.JPEG, 86, out)
             out.toByteArray()
         } finally {
-            decoded.recycle()
+            oriented.recycle()
         }
     }
+
+    private fun applyExifOrientation(rawBytes: ByteArray, bitmap: Bitmap): Bitmap {
+        val orientation = readExifOrientation(rawBytes)
+        val transform = exifTransformForOrientation(orientation)
+        if (transform.isIdentity) return bitmap
+
+        val matrix = Matrix().apply {
+            if (transform.rotationDegrees != 0f) {
+                postRotate(transform.rotationDegrees)
+            }
+            if (transform.scaleX != 1f || transform.scaleY != 1f) {
+                postScale(transform.scaleX, transform.scaleY)
+            }
+        }
+        val transformed = Bitmap.createBitmap(
+            bitmap,
+            0,
+            0,
+            bitmap.width,
+            bitmap.height,
+            matrix,
+            true,
+        )
+        if (transformed !== bitmap) {
+            bitmap.recycle()
+        }
+        return transformed
+    }
+
+    private fun readExifOrientation(rawBytes: ByteArray): Int =
+        runCatching {
+            ExifInterface(ByteArrayInputStream(rawBytes)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
     private fun encryptMediaBytes(profileId: Long, plainBytes: ByteArray): ByteArray {
         val key = getOrCreateMediaKey(profileId)
@@ -152,4 +193,24 @@ class MediaStorage(private val context: Context) {
     companion object {
         private const val MAX_IMAGE_DIMENSION = 1600
     }
+}
+
+internal data class ExifTransform(
+    val rotationDegrees: Float = 0f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+) {
+    val isIdentity: Boolean
+        get() = rotationDegrees == 0f && scaleX == 1f && scaleY == 1f
+}
+
+internal fun exifTransformForOrientation(orientation: Int): ExifTransform = when (orientation) {
+    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> ExifTransform(scaleX = -1f)
+    ExifInterface.ORIENTATION_ROTATE_180 -> ExifTransform(rotationDegrees = 180f)
+    ExifInterface.ORIENTATION_FLIP_VERTICAL -> ExifTransform(rotationDegrees = 180f, scaleX = -1f)
+    ExifInterface.ORIENTATION_TRANSPOSE -> ExifTransform(rotationDegrees = 90f, scaleX = -1f)
+    ExifInterface.ORIENTATION_ROTATE_90 -> ExifTransform(rotationDegrees = 90f)
+    ExifInterface.ORIENTATION_TRANSVERSE -> ExifTransform(rotationDegrees = 270f, scaleX = -1f)
+    ExifInterface.ORIENTATION_ROTATE_270 -> ExifTransform(rotationDegrees = 270f)
+    else -> ExifTransform()
 }

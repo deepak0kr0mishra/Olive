@@ -12,10 +12,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -140,7 +142,8 @@ fun RichPaperEditorBody(
     var showPageSetupDialog by remember { mutableStateOf(false) }
     var showInsertDialog by remember { mutableStateOf(false) }
     var showTableConfigDialog by remember { mutableStateOf(false) }
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var activeImageEditId by remember { mutableStateOf<String?>(null) }
+    var previewImageTarget by remember { mutableStateOf<Pair<PageBlock.ImageBlock, Bitmap>?>(null) }
     var mediaError by remember { mutableStateOf<String?>(null) }
 
     val activeTextBlock: PageBlock.TextBlock? = remember(document.blocks, focusedBlockId) {
@@ -403,13 +406,20 @@ fun RichPaperEditorBody(
                                 mediaStorage = mediaStorage,
                                 secretProfileId = secretProfileId,
                                 readOnly = readOnly,
+                                isEditing = !readOnly && activeImageEditId == block.id,
                                 modifier = horizontalTextPadding,
+                                onToggleEdit = {
+                                    if (!readOnly) {
+                                        activeImageEditId = if (activeImageEditId == block.id) null else block.id
+                                    }
+                                },
                                 onUpdate = { updated ->
                                     if (!readOnly) onDocumentChange(replaceBlock(document, updated))
                                 },
-                                onPreview = { bmp -> previewBitmap = bmp },
+                                onPreview = { bmp -> previewImageTarget = block to bmp },
                                 onDelete = {
                                     if (!readOnly) {
+                                        if (activeImageEditId == block.id) activeImageEditId = null
                                         mediaStorage?.deleteImage(
                                             block.fileName,
                                             isSecret = secretProfileId != null,
@@ -798,9 +808,10 @@ fun RichPaperEditorBody(
         )
     }
 
-    val fullBitmap = previewBitmap
-    if (fullBitmap != null) {
-        Dialog(onDismissRequest = { previewBitmap = null }) {
+    val previewTarget = previewImageTarget
+    if (previewTarget != null) {
+        val (previewBlock, fullBitmap) = previewTarget
+        Dialog(onDismissRequest = { previewImageTarget = null }) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = palette.background,
@@ -809,19 +820,50 @@ fun RichPaperEditorBody(
                 Column(modifier = Modifier.padding(12.dp)) {
                     Image(
                         bitmap = fullBitmap.asImageBitmap(),
-                        contentDescription = "Inserted image preview",
+                        contentDescription = previewBlock.caption.ifBlank { "Inserted image preview" },
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 460.dp)
                             .clip(RoundedCornerShape(8.dp)),
                     )
+                    if (previewBlock.caption.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = previewBlock.caption,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedInk,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        TextButton(onClick = { previewBitmap = null }) {
-                            Text("Close", color = palette.primary)
+                        if (!readOnly) {
+                            TextButton(
+                                onClick = {
+                                    previewImageTarget = null
+                                    if (activeImageEditId == previewBlock.id) activeImageEditId = null
+                                    mediaStorage?.deleteImage(
+                                        previewBlock.fileName,
+                                        isSecret = secretProfileId != null,
+                                    )
+                                    onDocumentChange(removeBlock(document, previewBlock.id))
+                                },
+                            ) {
+                                Text("Remove", color = palette.error)
+                            }
+                            TextButton(
+                                onClick = {
+                                    previewImageTarget = null
+                                    activeImageEditId = previewBlock.id
+                                },
+                            ) {
+                                Text("Resize & Edit", color = palette.primary)
+                            }
+                        }
+                        TextButton(onClick = { previewImageTarget = null }) {
+                            Text("Close", color = palette.mutedInk)
                         }
                     }
                 }
@@ -1290,20 +1332,22 @@ private fun TableMiniAction(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ImageBlockCard(
     block: PageBlock.ImageBlock,
     mediaStorage: MediaStorage?,
     secretProfileId: Long?,
     readOnly: Boolean,
+    isEditing: Boolean,
     modifier: Modifier = Modifier,
+    onToggleEdit: () -> Unit,
     onUpdate: (PageBlock.ImageBlock) -> Unit,
     onPreview: (Bitmap) -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = LocalOlivePalette.current
     val density = LocalDensity.current
-    var showResizeControls by remember { mutableStateOf(false) }
     var containerWidthPx by remember { mutableFloatStateOf(900f) }
 
     val bitmap by produceState<Bitmap?>(initialValue = null, block.fileName, secretProfileId) {
@@ -1344,7 +1388,10 @@ private fun ImageBlockCard(
                                 .fillMaxWidth()
                                 .height(animatedHeight)
                                 .clip(RoundedCornerShape(6.dp))
-                                .clickable { onPreview(bitmap!!) },
+                                .combinedClickable(
+                                    onClick = { onPreview(bitmap!!) },
+                                    onLongClick = { if (!readOnly) onToggleEdit() },
+                                ),
                         )
                     } else {
                         Box(
@@ -1362,8 +1409,8 @@ private fun ImageBlockCard(
                         }
                     }
 
-                    if (!readOnly) {
-                        // Obvious bottom-right corner handle: drag diagonally to resize width & height
+                    if (isEditing && !readOnly) {
+                        // Corner handle is shown only when Resize & Edit mode is active
                         Surface(
                             shape = RoundedCornerShape(topStart = 8.dp, bottomEnd = 6.dp),
                             color = palette.background.copy(alpha = 0.92f),
@@ -1404,9 +1451,8 @@ private fun ImageBlockCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                if (!readOnly && showResizeControls) {
+                if (isEditing && !readOnly) {
+                    Spacer(modifier = Modifier.height(8.dp))
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1502,38 +1548,36 @@ private fun ImageBlockCard(
                             )
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicTextField(
-                        value = block.caption,
-                        readOnly = readOnly,
-                        onValueChange = { if (!readOnly) onUpdate(block.copy(caption = it)) },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.ink),
-                        cursorBrush = SolidColor(palette.primary),
-                        modifier = Modifier.weight(1f),
-                        decorationBox = { inner ->
-                            if (block.caption.isEmpty() && !readOnly) {
-                                Text(
-                                    text = "Add caption…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.mutedInk.copy(alpha = 0.65f),
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                    if (!readOnly) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BasicTextField(
+                            value = block.caption,
+                            readOnly = readOnly,
+                            onValueChange = { if (!readOnly) onUpdate(block.copy(caption = it)) },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.ink),
+                            cursorBrush = SolidColor(palette.primary),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (block.caption.isEmpty()) {
+                                    Text(
+                                        text = "Add caption…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.mutedInk.copy(alpha = 0.65f),
+                                    )
+                                }
+                                inner()
+                            },
+                        )
                         Text(
-                            text = if (showResizeControls) "Done" else "Size",
+                            text = "Done",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.primary,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable { showResizeControls = !showResizeControls }
+                                .clickable(onClick = onToggleEdit)
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                         )
                         Text(
@@ -1546,6 +1590,13 @@ private fun ImageBlockCard(
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                         )
                     }
+                } else if (block.caption.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = block.caption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedInk,
+                    )
                 }
             }
         }

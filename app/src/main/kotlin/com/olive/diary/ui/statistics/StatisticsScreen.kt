@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveDate2027
 import com.olive.diary.ui.components.OliveIcons
+import com.olive.diary.ui.components.OliveSegmentedTabs
 import com.olive.diary.ui.components.OliveTopBar
 import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.theme.LocalOlivePalette
@@ -103,8 +104,7 @@ fun StatisticsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
-            .navigationBarsPadding(),
+            .background(palette.background),
     ) {
         OliveTopBar(
             title = "Statistics",
@@ -112,44 +112,13 @@ fun StatisticsScreen(
             onBack = onBack,
         )
 
-        // Segmented Tabs
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            StatsTab.entries.forEach { tab ->
-                val selected = selectedTab == tab
-                val bgColor by animateColorAsState(
-                    targetValue = if (selected) palette.primary else palette.surfaceCard,
-                    animationSpec = tween(180),
-                    label = "stats_tab_bg_${tab.name}",
-                )
-                val borderColor by animateColorAsState(
-                    targetValue = if (selected) palette.primary else palette.border,
-                    animationSpec = tween(180),
-                    label = "stats_tab_border_${tab.name}",
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(bgColor)
-                        .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-                        .clickable { selectedTab = tab }
-                        .padding(vertical = 9.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) palette.onPrimary else palette.ink,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
+        // Unified Segmented Tabs
+        OliveSegmentedTabs(
+            options = StatsTab.entries.map { it.label },
+            selectedIndex = selectedTab.ordinal,
+            onSelect = { idx -> selectedTab = StatsTab.entries[idx] },
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+        )
 
         AnimatedContent(
             targetState = selectedTab,
@@ -169,6 +138,7 @@ fun StatisticsScreen(
             when (tab) {
                 StatsTab.OVERVIEW -> OverviewTabContent(
                     summary = summary,
+                    onOpenDailyEntry = onOpenDailyEntry,
                     onOpenRatingsChart = onOpenRatingsChart,
                     onJumpToTab = { metric ->
                         selectedTab = when (metric) {
@@ -207,6 +177,7 @@ fun StatisticsScreen(
 @Composable
 private fun OverviewTabContent(
     summary: StatisticsSummary,
+    onOpenDailyEntry: (String) -> Unit,
     onOpenRatingsChart: () -> Unit,
     onJumpToTab: (OverviewGraphMetric) -> Unit,
 ) {
@@ -293,12 +264,12 @@ private fun OverviewTabContent(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "Journal Progress",
+                        text = "2027 Journal Summary",
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.ink,
                     )
                     Text(
-                        text = "$animTotalWords total words written",
+                        text = "$animTotalWords total words · Avg ${summary.avgWordsPerWrittenDay}/entry",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.mutedInk,
                     )
@@ -313,29 +284,59 @@ private fun OverviewTabContent(
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.mutedInk,
                         )
+                        if (summary.totalTables + summary.totalImages > 0) {
+                            Text(
+                                text = "${summary.totalTables}T · ${summary.totalImages}Img",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedInk,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Quick Metrics Grid (2x2; tap to focus Graph Studio on that metric)
+        // 6 Summary Metric Cards (2x3) with comparison deltas when previous month data exists
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 StatMetricBox(
-                    title = "Avg Day",
+                    title = "Journal Entries",
+                    value = "${summary.daysWrittenCount}",
+                    sub = summary.writtenDaysMomDelta ?: "${summary.avgWordsPerWrittenDay} avg words",
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { selectedGraphMetric = OverviewGraphMetric.WRITING },
+                )
+                StatMetricBox(
+                    title = "Consistency",
+                    value = "${summary.writingConsistencyPercent}%",
+                    sub = "${summary.daysWrittenCount}/${summary.elapsedDaysInSpan} elapsed d · ${summary.longestWritingRun}d run",
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onJumpToTab(OverviewGraphMetric.WRITING) },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                StatMetricBox(
+                    title = "Avg Day Rating",
                     value = summary.averageDayRating?.let { String.format(Locale.US, "%.1f / 5", it) } ?: "—",
-                    sub = "${summary.ratedDaysCount} rated",
+                    sub = summary.dayRatingMomDelta ?: "${summary.ratedDaysCount} day(s) rated",
                     modifier = Modifier
                         .weight(1f)
                         .clickable { selectedGraphMetric = OverviewGraphMetric.DAY_RATING },
                 )
                 StatMetricBox(
-                    title = "Habits",
-                    value = summary.overallHabitAvg?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
-                    sub = "${summary.habitCount} active",
+                    title = "Habit Completion",
+                    value = summary.habitConsistencyPercent?.let { "$it%" } ?: "—",
+                    sub = summary.habitAvgMomDelta ?: summary.overallHabitAvg?.let {
+                        String.format(Locale.US, "Avg %.1f★ · %d/%d ≥4★", it, summary.highHabitRatingsCount, summary.totalHabitRatings)
+                    } ?: "${summary.habitCount} active habit(s)",
                     modifier = Modifier
                         .weight(1f)
                         .clickable { selectedGraphMetric = OverviewGraphMetric.HABITS },
@@ -346,17 +347,21 @@ private fun OverviewTabContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 StatMetricBox(
-                    title = "Goals",
-                    value = summary.overallGoalAvg?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
-                    sub = "${summary.activeGoalCount}/${summary.goalCount} live",
+                    title = "Goal Progress",
+                    value = summary.overallGoalCoveragePercent?.let { "$it%" } ?: "—",
+                    sub = if (summary.goalCount > 0) {
+                        "${summary.activeGoalCount} live · ${summary.completedGoalCount} done"
+                    } else {
+                        "No goals yet"
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .clickable { selectedGraphMetric = OverviewGraphMetric.GOALS },
                 )
                 StatMetricBox(
-                    title = "Expenses",
+                    title = "Total Spend",
                     value = if (summary.totalExpenseEntries > 0) formatStatAmount(summary.totalExpensesAmount) else "—",
-                    sub = "${summary.totalExpenseEntries} item(s)",
+                    sub = summary.spendMomDelta ?: "${summary.totalExpenseEntries} item(s)",
                     modifier = Modifier
                         .weight(1f)
                         .clickable { selectedGraphMetric = OverviewGraphMetric.EXPENSES },
@@ -364,22 +369,13 @@ private fun OverviewTabContent(
             }
         }
 
-        // Rich Elements Summary
-        PaperCard {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                InlineMiniCount("Tables", summary.totalTables.toString())
-                InlineMiniCount("Images", summary.totalImages.toString())
-                InlineMiniCount("Habit Ratings", summary.totalHabitRatings.toString())
-                InlineMiniCount("Goal Ratings", summary.totalGoalRatings.toString())
-            }
-        }
+        // GitHub-style Yearly Activity Heatmap
+        YearlyActivityHeatmapCard(
+            summary = summary,
+            onOpenDailyEntry = onOpenDailyEntry,
+        )
 
-        // Single Unified Graphs & Trends Studio
+        // Interactive Trend Charts (Week | Month | Year)
         OverviewGraphStudioCard(
             summary = summary,
             selectedMetric = selectedGraphMetric,
@@ -387,6 +383,11 @@ private fun OverviewTabContent(
             onOpenRatingsChart = onOpenRatingsChart,
             onJumpToTab = onJumpToTab,
         )
+
+        // Personal Insights (strictly data-backed with sample counts)
+        if (summary.personalInsights.isNotEmpty()) {
+            PersonalInsightsCard(insights = summary.personalInsights)
+        }
 
         // Habit x Mood & Spend Correlations (pure local statistics)
         HabitMoodSpendCorrelationCard(
@@ -613,6 +614,87 @@ private fun DaysTabContent(
         }
 
         // Chronological Written / Active Days List (1-tap jump)
+        if (summary.ratedDaysCount > 0) {
+            var animateDaysDonut by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { animateDaysDonut = true }
+            PaperCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Day Rating Mix",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                    )
+                    val slices = listOf(
+                        5 to palette.primary,
+                        4 to palette.primaryMuted,
+                        3 to palette.primary.copy(alpha = 0.55f),
+                        2 to palette.mutedInk.copy(alpha = 0.65f),
+                        1 to palette.error.copy(alpha = 0.78f),
+                    ).map { (score, col) ->
+                        val count = summary.dayRatingDistribution[score] ?: 0
+                        DonutSlice(
+                            label = "$score / 5",
+                            value = count.toFloat(),
+                            valueText = "${count}d",
+                            color = col,
+                        )
+                    }
+                    OliveDonutChart(
+                        slices = slices,
+                        centerLabel = "Rated",
+                        centerValue = "${summary.ratedDaysCount}d",
+                        animateIn = animateDaysDonut,
+                        emptyMessage = "Rate days using the top dial on any daily page.",
+                    )
+                }
+            }
+        }
+
+        if (summary.daysWrittenCount > 0) {
+            var animateDowWriting by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { animateDowWriting = true }
+            var selectedWriteDowIdx by remember { mutableIntStateOf(0) }
+            PaperCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Writing Rhythm by Weekday",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                    )
+                    val dowWritePoints = remember(summary.weekdayWritingStats) {
+                        summary.weekdayWritingStats.map { w ->
+                            GraphPoint(
+                                shortLabel = w.shortLabel,
+                                value = if (w.writtenDays > 0) w.writtenDays.toFloat() else null,
+                                detailTitle = w.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.getDefault()),
+                                detailSubtitle = if (w.writtenDays > 0) {
+                                    "${w.writtenDays} entry(s) · avg ${w.avgWords} words"
+                                } else {
+                                    "No entries"
+                                },
+                            )
+                        }
+                    }
+                    val maxDays = (dowWritePoints.mapNotNull { it.value }.maxOrNull() ?: 1f).coerceAtLeast(1f)
+                    OliveAnimatedBarGraph(
+                        points = dowWritePoints,
+                        maxValue = maxDays,
+                        minValue = 0f,
+                        selectedIndex = selectedWriteDowIdx.coerceIn(0, (dowWritePoints.size - 1).coerceAtLeast(0)),
+                        onSelectIndex = { selectedWriteDowIdx = it },
+                        animateIn = animateDowWriting,
+                        emptyMessage = "Write entries to see your weekday rhythm.",
+                    )
+                }
+            }
+        }
+
         if (summary.writtenDaysList.isNotEmpty()) {
             Text(
                 text = "All Active Days (${summary.writtenDaysList.size})",
@@ -722,7 +804,7 @@ private fun HabitsTabContent(
                 }
             }
         } else {
-            // Top Habits Summary Graph Card (Comparison Bars vs Monthly Line)
+            // Top Habits Summary Graph Card (Comparison Bars vs Monthly Line vs Rating Mix Donut)
             var habitGraphMode by remember { mutableStateOf(GraphVisualMode.BARS) }
             var selectedHabitBarIdx by remember { mutableIntStateOf(0) }
             val defaultMonthIdx = remember {
@@ -753,59 +835,92 @@ private fun HabitsTabContent(
                                 subtle = true,
                             )
                             CompactFilterChip(
-                                label = "Monthly Line",
+                                label = "Line",
                                 selected = habitGraphMode == GraphVisualMode.LINE,
                                 onClick = { habitGraphMode = GraphVisualMode.LINE },
+                                subtle = true,
+                            )
+                            CompactFilterChip(
+                                label = "Mix",
+                                selected = habitGraphMode == GraphVisualMode.BREAKDOWN,
+                                onClick = { habitGraphMode = GraphVisualMode.BREAKDOWN },
                                 subtle = true,
                             )
                         }
                     }
 
-                    if (habitGraphMode == GraphVisualMode.BARS) {
-                        val habitPoints = remember(summary.habitStats) {
-                            summary.habitStats.map { h ->
-                                GraphPoint(
-                                    shortLabel = h.title.take(6),
-                                    value = h.averageStars,
-                                    detailTitle = h.title,
-                                    detailSubtitle = h.averageStars?.let {
-                                        String.format(Locale.US, "%.1f ★ · %d day(s)", it, h.ratedDaysCount)
-                                    } ?: "No ratings yet",
+                    when (habitGraphMode) {
+                        GraphVisualMode.BARS -> {
+                            val habitPoints = remember(summary.habitStats) {
+                                summary.habitStats.map { h ->
+                                    GraphPoint(
+                                        shortLabel = h.title.take(6),
+                                        value = h.averageStars,
+                                        detailTitle = h.title,
+                                        detailSubtitle = h.averageStars?.let {
+                                            String.format(Locale.US, "%.1f ★ · %d day(s)", it, h.ratedDaysCount)
+                                        } ?: "No ratings yet",
+                                    )
+                                }
+                            }
+                            OliveAnimatedBarGraph(
+                                points = habitPoints,
+                                maxValue = 5f,
+                                minValue = 0f,
+                                selectedIndex = selectedHabitBarIdx.coerceIn(0, (habitPoints.size - 1).coerceAtLeast(0)),
+                                onSelectIndex = { selectedHabitBarIdx = it },
+                                animateIn = animateIn,
+                                emptyMessage = "Rate habits on daily pages to plot comparison bars.",
+                            )
+                        }
+                        GraphVisualMode.LINE -> {
+                            val monthlyHabitPoints = remember(summary.monthlyStats) {
+                                summary.monthlyStats.map { m ->
+                                    GraphPoint(
+                                        shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
+                                        value = m.avgHabitStars,
+                                        detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
+                                        detailSubtitle = m.avgHabitStars?.let {
+                                            String.format(Locale.US, "Avg %.1f ★ · %d rating(s)", it, m.habitRatingsCount)
+                                        } ?: "No habit ratings",
+                                    )
+                                }
+                            }
+                            OliveAnimatedLineGraph(
+                                points = monthlyHabitPoints,
+                                minValue = 1f,
+                                maxValue = 5f,
+                                selectedIndex = selectedHabitLineIdx.coerceIn(0, (monthlyHabitPoints.size - 1).coerceAtLeast(0)),
+                                onSelectIndex = { selectedHabitLineIdx = it },
+                                yAxisLabels = listOf("5★", "3★", "1★"),
+                                animateIn = animateIn,
+                                emptyMessage = "Rate habits on daily pages to plot monthly trend.",
+                            )
+                        }
+                        GraphVisualMode.BREAKDOWN -> {
+                            val slices = listOf(
+                                5 to palette.primary,
+                                4 to palette.primaryMuted,
+                                3 to palette.primary.copy(alpha = 0.55f),
+                                2 to palette.mutedInk.copy(alpha = 0.65f),
+                                1 to palette.error.copy(alpha = 0.78f),
+                            ).map { (stars, col) ->
+                                val cnt = summary.habitRatingDistribution[stars] ?: 0
+                                DonutSlice(
+                                    label = "$stars★",
+                                    value = cnt.toFloat(),
+                                    valueText = "$cnt",
+                                    color = col,
                                 )
                             }
+                            OliveDonutChart(
+                                slices = slices,
+                                centerLabel = "Total",
+                                centerValue = "${summary.totalHabitRatings}",
+                                animateIn = animateIn,
+                                emptyMessage = "Rate habits on daily pages to see star distribution.",
+                            )
                         }
-                        OliveAnimatedBarGraph(
-                            points = habitPoints,
-                            maxValue = 5f,
-                            minValue = 0f,
-                            selectedIndex = selectedHabitBarIdx.coerceIn(0, (habitPoints.size - 1).coerceAtLeast(0)),
-                            onSelectIndex = { selectedHabitBarIdx = it },
-                            animateIn = animateIn,
-                            emptyMessage = "Rate habits on daily pages to plot comparison bars.",
-                        )
-                    } else {
-                        val monthlyHabitPoints = remember(summary.monthlyStats) {
-                            summary.monthlyStats.map { m ->
-                                GraphPoint(
-                                    shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
-                                    value = m.avgHabitStars,
-                                    detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
-                                    detailSubtitle = m.avgHabitStars?.let {
-                                        String.format(Locale.US, "Avg %.1f ★ · %d rating(s)", it, m.habitRatingsCount)
-                                    } ?: "No habit ratings",
-                                )
-                            }
-                        }
-                        OliveAnimatedLineGraph(
-                            points = monthlyHabitPoints,
-                            minValue = 1f,
-                            maxValue = 5f,
-                            selectedIndex = selectedHabitLineIdx.coerceIn(0, (monthlyHabitPoints.size - 1).coerceAtLeast(0)),
-                            onSelectIndex = { selectedHabitLineIdx = it },
-                            yAxisLabels = listOf("5★", "3★", "1★"),
-                            animateIn = animateIn,
-                            emptyMessage = "Rate habits on daily pages to plot monthly trend.",
-                        )
                     }
                 }
             }
@@ -971,8 +1086,9 @@ private fun GoalsTabContent(
                 }
             }
         } else {
-            // Top Goals Summary Graph Card (Progress Bars vs Monthly Line)
+            // Top Goals Summary Graph Card (Progress Bars vs Monthly Line vs Status Mix Donut)
             var goalGraphMode by remember { mutableStateOf(GraphVisualMode.BARS) }
+            var statusFilter by remember { mutableStateOf<GoalStatus?>(null) }
             var selectedGoalBarIdx by remember { mutableIntStateOf(0) }
             val defaultMonthIdx = remember {
                 OliveDate2027.ALL_MONTHS.indexOf(OliveDate2027.defaultMonth2027()).coerceAtLeast(0)
@@ -1002,68 +1118,137 @@ private fun GoalsTabContent(
                                 subtle = true,
                             )
                             CompactFilterChip(
-                                label = "Monthly Line",
+                                label = "Line",
                                 selected = goalGraphMode == GraphVisualMode.LINE,
                                 onClick = { goalGraphMode = GraphVisualMode.LINE },
+                                subtle = true,
+                            )
+                            CompactFilterChip(
+                                label = "Mix",
+                                selected = goalGraphMode == GraphVisualMode.BREAKDOWN,
+                                onClick = { goalGraphMode = GraphVisualMode.BREAKDOWN },
                                 subtle = true,
                             )
                         }
                     }
 
-                    if (goalGraphMode == GraphVisualMode.BARS) {
-                        val goalPoints = remember(summary.goalStats) {
-                            summary.goalStats.map { g ->
-                                val pct = g.coverageFraction * 100f
-                                val avgText = g.averageStars?.let {
-                                    String.format(Locale.US, " · %.1f★", it)
-                                }.orEmpty()
-                                GraphPoint(
-                                    shortLabel = g.title.take(6),
-                                    value = pct,
-                                    detailTitle = "${g.title} (${g.status.label})",
-                                    detailSubtitle = "${pct.roundToInt()}% (${g.ratedDaysCount}/${g.spanDays}d)$avgText",
+                    when (goalGraphMode) {
+                        GraphVisualMode.BARS -> {
+                            val goalPoints = remember(summary.goalStats) {
+                                summary.goalStats.map { g ->
+                                    val pct = g.coverageFraction * 100f
+                                    val avgText = g.averageStars?.let {
+                                        String.format(Locale.US, " · %.1f★", it)
+                                    }.orEmpty()
+                                    GraphPoint(
+                                        shortLabel = g.title.take(6),
+                                        value = pct,
+                                        detailTitle = "${g.title} (${g.status.label})",
+                                        detailSubtitle = "${pct.roundToInt()}% (${g.ratedDaysCount}/${g.spanDays}d)$avgText",
+                                    )
+                                }
+                            }
+                            OliveAnimatedBarGraph(
+                                points = goalPoints,
+                                maxValue = 100f,
+                                minValue = 0f,
+                                selectedIndex = selectedGoalBarIdx.coerceIn(0, (goalPoints.size - 1).coerceAtLeast(0)),
+                                onSelectIndex = { selectedGoalBarIdx = it },
+                                animateIn = animateIn,
+                                emptyMessage = "Create goals to track completion bars.",
+                            )
+                        }
+                        GraphVisualMode.LINE -> {
+                            val monthlyGoalPoints = remember(summary.monthlyStats) {
+                                summary.monthlyStats.map { m ->
+                                    GraphPoint(
+                                        shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
+                                        value = m.avgGoalStars,
+                                        detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
+                                        detailSubtitle = m.avgGoalStars?.let {
+                                            String.format(Locale.US, "Avg %.1f ★ · %d rating(s)", it, m.goalRatingsCount)
+                                        } ?: "No goal ratings",
+                                    )
+                                }
+                            }
+                            OliveAnimatedLineGraph(
+                                points = monthlyGoalPoints,
+                                minValue = 1f,
+                                maxValue = 5f,
+                                selectedIndex = selectedGoalLineIdx.coerceIn(0, (monthlyGoalPoints.size - 1).coerceAtLeast(0)),
+                                onSelectIndex = { selectedGoalLineIdx = it },
+                                yAxisLabels = listOf("5★", "3★", "1★"),
+                                animateIn = animateIn,
+                                emptyMessage = "Rate goals on daily pages to plot monthly trend.",
+                            )
+                        }
+                        GraphVisualMode.BREAKDOWN -> {
+                            val statusColors = mapOf(
+                                GoalStatus.ACTIVE to palette.primary,
+                                GoalStatus.COMPLETED to palette.primaryMuted,
+                                GoalStatus.UPCOMING to palette.mutedInk.copy(alpha = 0.65f),
+                            )
+                            val slices = GoalStatus.entries.map { st ->
+                                val count = summary.goalStats.count { it.status == st }
+                                DonutSlice(
+                                    label = st.label,
+                                    value = count.toFloat(),
+                                    valueText = "$count",
+                                    color = statusColors[st] ?: palette.primary,
                                 )
                             }
+                            OliveDonutChart(
+                                slices = slices,
+                                centerLabel = "Goals",
+                                centerValue = "${summary.goalCount}",
+                                animateIn = animateIn,
+                                emptyMessage = "No goals created yet.",
+                            )
                         }
-                        OliveAnimatedBarGraph(
-                            points = goalPoints,
-                            maxValue = 100f,
-                            minValue = 0f,
-                            selectedIndex = selectedGoalBarIdx.coerceIn(0, (goalPoints.size - 1).coerceAtLeast(0)),
-                            onSelectIndex = { selectedGoalBarIdx = it },
-                            animateIn = animateIn,
-                            emptyMessage = "Create goals to track completion bars.",
-                        )
-                    } else {
-                        val monthlyGoalPoints = remember(summary.monthlyStats) {
-                            summary.monthlyStats.map { m ->
-                                GraphPoint(
-                                    shortLabel = OliveDate2027.shortMonthName(m.yearMonth).take(1),
-                                    value = m.avgGoalStars,
-                                    detailTitle = OliveDate2027.formatMonthYear(m.yearMonth),
-                                    detailSubtitle = m.avgGoalStars?.let {
-                                        String.format(Locale.US, "Avg %.1f ★ · %d rating(s)", it, m.goalRatingsCount)
-                                    } ?: "No goal ratings",
-                                )
-                            }
-                        }
-                        OliveAnimatedLineGraph(
-                            points = monthlyGoalPoints,
-                            minValue = 1f,
-                            maxValue = 5f,
-                            selectedIndex = selectedGoalLineIdx.coerceIn(0, (monthlyGoalPoints.size - 1).coerceAtLeast(0)),
-                            onSelectIndex = { selectedGoalLineIdx = it },
-                            yAxisLabels = listOf("5★", "3★", "1★"),
-                            animateIn = animateIn,
-                            emptyMessage = "Rate goals on daily pages to plot monthly trend.",
-                        )
                     }
                 }
             }
 
+            // Status filter chips: All | Active | Completed | Upcoming
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CompactFilterChip(
+                    label = "All (${summary.goalStats.size})",
+                    selected = statusFilter == null,
+                    onClick = { statusFilter = null },
+                    modifier = Modifier.weight(1f),
+                    subtle = true,
+                )
+                GoalStatus.entries.forEach { st ->
+                    val cnt = summary.goalStats.count { it.status == st }
+                    CompactFilterChip(
+                        label = "${st.label} ($cnt)",
+                        selected = statusFilter == st,
+                        onClick = { statusFilter = st },
+                        modifier = Modifier.weight(1f),
+                        subtle = true,
+                    )
+                }
+            }
+
+            val visibleGoals = remember(summary.goalStats, statusFilter) {
+                if (statusFilter == null) summary.goalStats else summary.goalStats.filter { it.status == statusFilter }
+            }
             val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
             val fullFmt = remember { DateTimeFormatter.ofPattern("MMM d, ''yy", Locale.getDefault()) }
-            summary.goalStats.forEach { goal ->
+            if (visibleGoals.isEmpty()) {
+                PaperCard {
+                    Text(
+                        text = "No ${statusFilter?.label?.lowercase() ?: ""} goals right now.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedInk,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+            visibleGoals.forEach { goal ->
                 PaperCard {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -1640,6 +1825,60 @@ private fun ExpensesTabContent(
             }
         }
 
+        // Top Expense Items Donut Breakdown + Day-of-Week Spend Pattern
+        if (summary.topExpenseItems.isNotEmpty()) {
+            PaperCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Spend Mix (Top Items)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                    )
+                    val topColors = listOf(
+                        palette.primary,
+                        palette.primaryMuted,
+                        palette.primary.copy(alpha = 0.65f),
+                        palette.ink.copy(alpha = 0.55f),
+                        palette.mutedInk.copy(alpha = 0.65f),
+                    )
+                    val topFour = summary.topExpenseItems.take(4)
+                    val restSum = summary.topExpenseItems.drop(4).sumOf { it.totalAmount }
+                    val slices = buildList {
+                        topFour.forEachIndexed { idx, item ->
+                            add(
+                                DonutSlice(
+                                    label = item.itemName,
+                                    value = item.totalAmount.toFloat(),
+                                    valueText = formatStatAmount(item.totalAmount),
+                                    color = topColors[idx % topColors.size],
+                                ),
+                            )
+                        }
+                        if (restSum > 0.0) {
+                            add(
+                                DonutSlice(
+                                    label = "Other",
+                                    value = restSum.toFloat(),
+                                    valueText = formatStatAmount(restSum),
+                                    color = topColors[4],
+                                ),
+                            )
+                        }
+                    }
+                    OliveDonutChart(
+                        slices = slices,
+                        centerLabel = "Total",
+                        centerValue = formatStatAmount(summary.totalExpensesAmount),
+                        animateIn = animateIn,
+                        emptyMessage = "No expenses logged yet.",
+                    )
+                }
+            }
+        }
+
         // Day-of-Week Spend Pattern (Mon..Sun)
         if (summary.totalExpenseEntries > 0) {
             PaperCard {
@@ -1854,6 +2093,57 @@ private fun spendDeltaLabel(current: Double, previous: Double, label: String): S
     val diffPct = (((current - previous) / previous) * 100.0).roundToInt()
     val sign = if (diffPct > 0) "+" else ""
     return "$sign$diffPct% vs $label"
+}
+
+@Composable
+private fun PersonalInsightsCard(
+    insights: List<PersonalInsight>,
+) {
+    val palette = LocalOlivePalette.current
+    PaperCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column {
+                Text(
+                    text = "Personal Insights",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.ink,
+                )
+                Text(
+                    text = "Observations derived from your recorded data",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedInk,
+                )
+            }
+            insights.forEachIndexed { idx, insight ->
+                HairlineDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = insight.category.uppercase(Locale.getDefault()),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primary,
+                    )
+                    Text(
+                        text = insight.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.ink,
+                    )
+                    Text(
+                        text = insight.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedInk,
+                    )
+                    Text(
+                        text = insight.sampleNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedInk.copy(alpha = 0.8f),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

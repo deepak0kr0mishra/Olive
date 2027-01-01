@@ -41,4 +41,10 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        val app = application as? OliveApplication ?: return
+        app.repository.triggerAutoCalendarSync()
+    }
 }

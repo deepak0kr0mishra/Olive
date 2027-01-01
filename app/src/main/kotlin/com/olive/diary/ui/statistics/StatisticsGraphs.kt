@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -52,6 +56,7 @@ import com.olive.diary.ui.components.OliveDate2027
 import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.theme.LocalOlivePalette
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -77,7 +82,14 @@ data class GraphPoint(
     val detailSubtitle: String,
 )
 
-/** Unified single-place graph hub on Statistics Overview to choose metrics and view styles. */
+data class DonutSlice(
+    val label: String,
+    val value: Float,
+    val valueText: String,
+    val color: Color,
+)
+
+/** Unified single-place graph hub on Statistics Overview supporting Week/Month/Year periods & metric-appropriate visuals. */
 @Composable
 fun OverviewGraphStudioCard(
     summary: StatisticsSummary,
@@ -88,14 +100,15 @@ fun OverviewGraphStudioCard(
 ) {
     val palette = LocalOlivePalette.current
     var visualMode by remember { mutableStateOf(GraphVisualMode.BARS) }
+    var period by remember { mutableStateOf(TrendPeriod.YEAR) }
     var animateIn by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { animateIn = true }
 
-    val defaultMonthIdx = remember {
-        OliveDate2027.ALL_MONTHS.indexOf(OliveDate2027.defaultMonth2027()).coerceAtLeast(0)
+    val points = remember(summary, selectedMetric, period) {
+        buildSeriesForPeriod(summary, selectedMetric, period)
     }
-    var selectedIdx by remember(selectedMetric, visualMode) {
-        mutableIntStateOf(defaultMonthIdx)
+    var selectedIdx by remember(selectedMetric, visualMode, period, points.size) {
+        mutableIntStateOf(defaultSelectedIndexForPeriod(points, period))
     }
 
     PaperCard {
@@ -110,12 +123,17 @@ fun OverviewGraphStudioCard(
             ) {
                 Column {
                     Text(
-                        text = "Graphs & Trends",
+                        text = "Interactive Trends",
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.ink,
                     )
+                    val subtitle = when (period) {
+                        TrendPeriod.WEEK -> "Last 7 days · Tap points for values"
+                        TrendPeriod.MONTH -> "${OliveDate2027.formatMonthYear(YearMonth.from(summary.referenceDate))} · Daily"
+                        TrendPeriod.YEAR -> "Dec '26 – Jan '28 · Monthly"
+                    }
                     Text(
-                        text = "Dec '26 – Jan '28 · Pick dataset & view",
+                        text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.mutedInk,
                     )
@@ -125,7 +143,7 @@ fun OverviewGraphStudioCard(
                     OverviewGraphMetric.DAY_RATING -> "Full Chart →"
                     OverviewGraphMetric.HABITS -> "Habits →"
                     OverviewGraphMetric.GOALS -> "Goals →"
-                    OverviewGraphMetric.EXPENSES -> "Expenses →"
+                    OverviewGraphMetric.EXPENSES -> "Spend →"
                 }
                 Text(
                     text = actionLabel,
@@ -153,13 +171,30 @@ fun OverviewGraphStudioCard(
                     CompactFilterChip(
                         label = metric.label,
                         selected = selectedMetric == metric,
-                        onClick = { onSelectMetric(metric) },
+                        onClick = {
+                            onSelectMetric(metric)
+                            visualMode = recommendedVisualMode(metric)
+                        },
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
 
-            // Graph style selector pills
+            // Period selector (Week | Month | Year) + Visualization style (Bars | Line | Compare)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TrendPeriod.entries.forEach { p ->
+                    CompactFilterChip(
+                        label = p.label,
+                        selected = period == p,
+                        onClick = { period = p },
+                        modifier = Modifier.weight(1f),
+                        subtle = true,
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -178,11 +213,10 @@ fun OverviewGraphStudioCard(
             HairlineDivider()
 
             AnimatedContent(
-                targetState = selectedMetric to visualMode,
+                targetState = Triple(selectedMetric, visualMode, period),
                 transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
                 label = "overview_graph_content",
-            ) { (metric, mode) ->
-                val points = remember(summary, metric) { buildMonthlyPoints(summary, metric) }
+            ) { (metric, mode, _) ->
                 val isRatingScale = metric == OverviewGraphMetric.DAY_RATING ||
                     metric == OverviewGraphMetric.HABITS ||
                     metric == OverviewGraphMetric.GOALS
@@ -211,7 +245,11 @@ fun OverviewGraphStudioCard(
                             selectedIndex = selectedIdx.coerceIn(0, (points.size - 1).coerceAtLeast(0)),
                             onSelectIndex = { selectedIdx = it },
                             yAxisLabels = if (isRatingScale) listOf("5", "3", "1") else {
-                                listOf(maxVal.roundToInt().toString(), (maxVal / 2f).roundToInt().toString(), "0")
+                                listOf(
+                                    maxVal.roundToInt().toString(),
+                                    (maxVal / 2f).roundToInt().toString(),
+                                    "0",
+                                )
                             },
                             animateIn = animateIn,
                             emptyMessage = "No ${metric.label.lowercase()} data to plot yet.",
@@ -227,6 +265,107 @@ fun OverviewGraphStudioCard(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun recommendedVisualMode(metric: OverviewGraphMetric): GraphVisualMode = when (metric) {
+    OverviewGraphMetric.DAY_RATING,
+    OverviewGraphMetric.HABITS,
+    -> GraphVisualMode.LINE
+    OverviewGraphMetric.GOALS -> GraphVisualMode.BREAKDOWN
+    OverviewGraphMetric.WRITING,
+    OverviewGraphMetric.EXPENSES,
+    -> GraphVisualMode.BARS
+}
+
+private fun defaultSelectedIndexForPeriod(
+    points: List<GraphPoint>,
+    period: TrendPeriod,
+): Int {
+    if (points.isEmpty()) return 0
+    return when (period) {
+        TrendPeriod.WEEK -> points.lastIndex
+        TrendPeriod.MONTH -> points.indexOfLast { it.value != null && it.value > 0f }
+            .takeIf { it >= 0 } ?: points.lastIndex
+        TrendPeriod.YEAR -> OliveDate2027.ALL_MONTHS.indexOf(OliveDate2027.defaultMonth2027())
+            .coerceIn(0, points.lastIndex)
+    }
+}
+
+fun buildSeriesForPeriod(
+    summary: StatisticsSummary,
+    metric: OverviewGraphMetric,
+    period: TrendPeriod,
+): List<GraphPoint> {
+    if (period == TrendPeriod.YEAR) {
+        return buildMonthlyPoints(summary, metric)
+    }
+
+    val dates: List<LocalDate> = when (period) {
+        TrendPeriod.WEEK -> (6L downTo 0L).map { offset -> summary.referenceDate.minusDays(offset) }
+        TrendPeriod.MONTH -> {
+            val ym = YearMonth.from(summary.referenceDate)
+            (1..ym.lengthOfMonth()).map { day -> ym.atDay(day) }
+        }
+        TrendPeriod.YEAR -> emptyList()
+    }
+    val dateFmt = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+    val showAllLabels = period == TrendPeriod.WEEK
+
+    return dates.map { date ->
+        val detail = summary.dayDetailsByDate[date]
+        val shortLabel = when {
+            showAllLabels -> date.dayOfWeek.getDisplayName(
+                java.time.format.TextStyle.SHORT,
+                Locale.getDefault(),
+            ).take(2)
+            date.dayOfMonth == 1 || date.dayOfMonth % 5 == 0 -> date.dayOfMonth.toString()
+            else -> ""
+        }
+        val title = date.format(dateFmt)
+        when (metric) {
+            OverviewGraphMetric.WRITING -> {
+                val words = detail?.wordCount ?: 0
+                GraphPoint(
+                    shortLabel = shortLabel,
+                    value = if (detail?.hasWriting == true) words.toFloat() else null,
+                    detailTitle = title,
+                    detailSubtitle = if (detail?.hasWriting == true) "$words words" else "No writing",
+                )
+            }
+            OverviewGraphMetric.DAY_RATING -> GraphPoint(
+                shortLabel = shortLabel,
+                value = detail?.dayRating?.toFloat(),
+                detailTitle = title,
+                detailSubtitle = detail?.dayRating?.let { "$it / 5" } ?: "No day rating",
+            )
+            OverviewGraphMetric.HABITS -> GraphPoint(
+                shortLabel = shortLabel,
+                value = detail?.habitAvgStars,
+                detailTitle = title,
+                detailSubtitle = detail?.habitAvgStars?.let {
+                    String.format(Locale.US, "%.1f ★ (%d rated)", it, detail.habitRatingsCount)
+                } ?: "No habit ratings",
+            )
+            OverviewGraphMetric.GOALS -> GraphPoint(
+                shortLabel = shortLabel,
+                value = detail?.goalAvgStars,
+                detailTitle = title,
+                detailSubtitle = detail?.goalAvgStars?.let {
+                    String.format(Locale.US, "%.1f ★ (%d rated)", it, detail.goalRatingsCount)
+                } ?: "No goal ratings",
+            )
+            OverviewGraphMetric.EXPENSES -> GraphPoint(
+                shortLabel = shortLabel,
+                value = if ((detail?.expenseCount ?: 0) > 0) detail?.expenseTotal?.toFloat() else null,
+                detailTitle = title,
+                detailSubtitle = if ((detail?.expenseCount ?: 0) > 0) {
+                    "${formatStatAmount(detail!!.expenseTotal)} · ${detail.expenseCount} item(s)"
+                } else {
+                    "No expenses"
+                },
+            )
         }
     }
 }
@@ -433,7 +572,7 @@ fun OliveAnimatedBarGraph(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalOlivePalette.current
-    if (points.isEmpty()) {
+    if (points.isEmpty() || points.all { it.value == null }) {
         Text(
             text = emptyMessage,
             style = MaterialTheme.typography.bodySmall,
@@ -819,6 +958,142 @@ fun OliveCompactSparklineChart(
                 coords.forEach { pt ->
                     drawCircle(color = palette.background, radius = 3.5.dp.toPx(), center = pt)
                     drawCircle(color = palette.primary, radius = 2.4.dp.toPx(), center = pt)
+                }
+            }
+        }
+    }
+}
+
+/** Restrained animated Donut chart with center callout and interactive legend. */
+@Composable
+fun OliveDonutChart(
+    slices: List<DonutSlice>,
+    centerLabel: String,
+    centerValue: String,
+    animateIn: Boolean,
+    emptyMessage: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOlivePalette.current
+    val nonZero = remember(slices) { slices.filter { it.value > 0f } }
+    if (nonZero.isEmpty()) {
+        Text(
+            text = emptyMessage,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedInk,
+        )
+        return
+    }
+    var selectedIdx by remember(nonZero) { mutableIntStateOf(0) }
+    val sweepReveal by animateFloatAsState(
+        targetValue = if (animateIn) 1f else 0f,
+        animationSpec = tween(700, easing = FastOutSlowInEasing),
+        label = "donut_sweep",
+    )
+    val total = nonZero.sumOf { it.value.toDouble() }.toFloat().coerceAtLeast(0.001f)
+    val activeSlice = nonZero.getOrNull(selectedIdx)
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(114.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = 14.dp.toPx()
+                val inset = strokePx / 2f
+                val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                var startAngle = -90f
+                val maxSweep = 360f * sweepReveal
+                var swept = 0f
+
+                nonZero.forEachIndexed { idx, slice ->
+                    val rawSweep = (slice.value / total) * 360f
+                    val avail = (maxSweep - swept).coerceAtLeast(0f)
+                    val drawSweep = minOf(rawSweep, avail)
+                    if (drawSweep > 0.5f) {
+                        val isSel = idx == selectedIdx
+                        drawArc(
+                            color = slice.color,
+                            startAngle = startAngle,
+                            sweepAngle = (drawSweep - 2f).coerceAtLeast(0.5f),
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(
+                                width = if (isSel) strokePx + 3.dp.toPx() else strokePx,
+                                cap = StrokeCap.Butt,
+                            ),
+                        )
+                    }
+                    startAngle += rawSweep
+                    swept += rawSweep
+                }
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = activeSlice?.valueText ?: centerValue,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.ink,
+                    maxLines = 1,
+                )
+                Text(
+                    text = activeSlice?.label ?: centerLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.mutedInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            nonZero.forEachIndexed { idx, slice ->
+                val isSel = idx == selectedIdx
+                val pct = ((slice.value / total) * 100f).roundToInt()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (isSel) palette.surfaceCard else Color.Transparent)
+                        .clickable { selectedIdx = idx }
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(slice.color),
+                        )
+                        Text(
+                            text = slice.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedInk,
+                    )
                 }
             }
         }

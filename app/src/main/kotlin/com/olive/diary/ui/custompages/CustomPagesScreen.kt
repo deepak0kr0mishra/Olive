@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.olive.diary.data.local.entity.CustomPageEntity
+import com.olive.diary.ui.components.OliveEmptyState
 import com.olive.diary.ui.components.OliveIcons
 import com.olive.diary.ui.components.OliveTopBar
 import com.olive.diary.ui.components.PaperCard
@@ -61,8 +63,7 @@ fun CustomPagesScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
-            .navigationBarsPadding(),
+            .background(palette.background),
     ) {
         OliveTopBar(
             title = "All Pages",
@@ -81,30 +82,19 @@ fun CustomPagesScreen(
         )
 
         if (state.pages.isEmpty()) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(32.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "No custom pages yet.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = palette.mutedInk,
+                OliveEmptyState(
+                    icon = OliveIcons.Pages,
+                    title = "No custom pages yet",
+                    message = "Create checklists, reading lists, or scratchpads outside your 2027 daily journal.",
+                    actionLabel = "Create Page",
+                    onAction = { showCreateDialog = true },
                 )
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = { showCreateDialog = true },
-                    shape = RoundedCornerShape(20.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.primary,
-                        contentColor = palette.onPrimary,
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                ) {
-                    Text("Create Page")
-                }
             }
         } else {
             LazyColumn(

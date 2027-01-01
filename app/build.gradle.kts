@@ -12,8 +12,8 @@ android {
     applicationId = "com.olive.diary"
     minSdk = 26
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.0.5"
+    versionCode = 9
+    versionName = "2.0.1"
   }
 
   buildTypes {

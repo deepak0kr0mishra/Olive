@@ -164,6 +164,101 @@ object OliveIcons {
         }
     }
 
+    val Home: ImageVector by lazy {
+        strokeIcon("OliveHome") {
+            moveTo(4f, 10.5f); lineTo(12f, 4f); lineTo(20f, 10.5f)
+            moveTo(6f, 9f); lineTo(6f, 19.5f); lineTo(18f, 19.5f); lineTo(18f, 9f)
+            moveTo(10f, 19.5f); lineTo(10f, 14f); lineTo(14f, 14f); lineTo(14f, 19.5f)
+        }
+    }
+
+    val Pages: ImageVector by lazy {
+        strokeIcon("OlivePages") {
+            moveTo(6f, 4.5f); lineTo(15f, 4.5f); lineTo(18.5f, 8f); lineTo(18.5f, 19.5f); lineTo(6f, 19.5f); close()
+            moveTo(14.5f, 4.5f); lineTo(14.5f, 8.5f); lineTo(18.5f, 8.5f)
+            moveTo(9f, 12f); lineTo(15f, 12f)
+            moveTo(9f, 15.5f); lineTo(13.5f, 15.5f)
+        }
+    }
+
+    val Target: ImageVector by lazy {
+        strokeIcon("OliveTarget") {
+            moveTo(12f, 4f); lineTo(12f, 6.5f)
+            moveTo(12f, 17.5f); lineTo(12f, 20f)
+            moveTo(4f, 12f); lineTo(6.5f, 12f)
+            moveTo(17.5f, 12f); lineTo(20f, 12f)
+            moveTo(12f, 7f)
+            curveTo(14.8f, 7f, 17f, 9.2f, 17f, 12f)
+            curveTo(17f, 14.8f, 14.8f, 17f, 12f, 17f)
+            curveTo(9.2f, 17f, 7f, 14.8f, 7f, 12f)
+            curveTo(7f, 9.2f, 9.2f, 7f, 12f, 7f)
+            close()
+        }
+    }
+
+    val StatsChart: ImageVector by lazy {
+        strokeIcon("OliveStatsChart") {
+            moveTo(5f, 19f); lineTo(5f, 13f)
+            moveTo(10f, 19f); lineTo(10f, 8f)
+            moveTo(15f, 19f); lineTo(15f, 11f)
+            moveTo(20f, 19f); lineTo(20f, 5f)
+            moveTo(3.5f, 19f); lineTo(21f, 19f)
+        }
+    }
+
+    val Settings: ImageVector by lazy {
+        strokeIcon("OliveSettings") {
+            moveTo(4f, 7f); lineTo(14f, 7f)
+            moveTo(18f, 7f); lineTo(20f, 7f)
+            moveTo(14f, 5f); lineTo(14f, 9f); lineTo(18f, 9f); lineTo(18f, 5f); close()
+            moveTo(4f, 12f); lineTo(7f, 12f)
+            moveTo(11f, 12f); lineTo(20f, 12f)
+            moveTo(7f, 10f); lineTo(7f, 14f); lineTo(11f, 14f); lineTo(11f, 10f); close()
+            moveTo(4f, 17f); lineTo(13f, 17f)
+            moveTo(17f, 17f); lineTo(20f, 17f)
+            moveTo(13f, 15f); lineTo(13f, 19f); lineTo(17f, 19f); lineTo(17f, 15f); close()
+        }
+    }
+
+    val Search: ImageVector by lazy {
+        strokeIcon("OliveSearch") {
+            moveTo(10.5f, 4.5f)
+            curveTo(13.8f, 4.5f, 16.5f, 7.2f, 16.5f, 10.5f)
+            curveTo(16.5f, 13.8f, 13.8f, 16.5f, 10.5f, 16.5f)
+            curveTo(7.2f, 16.5f, 4.5f, 13.8f, 4.5f, 10.5f)
+            curveTo(4.5f, 7.2f, 7.2f, 4.5f, 10.5f, 4.5f)
+            close()
+            moveTo(15f, 15f); lineTo(19.5f, 19.5f)
+        }
+    }
+
+    val Bell: ImageVector by lazy {
+        strokeIcon("OliveBell") {
+            moveTo(6f, 16f); lineTo(18f, 16f)
+            moveTo(7f, 16f); lineTo(7f, 10.5f)
+            curveTo(7f, 7.5f, 9.2f, 5f, 12f, 5f)
+            curveTo(14.8f, 5f, 17f, 7.5f, 17f, 10.5f)
+            lineTo(17f, 16f)
+            moveTo(10f, 19f); lineTo(14f, 19f)
+        }
+    }
+
+    val Calendar: ImageVector by lazy {
+        strokeIcon("OliveCalendar") {
+            moveTo(4f, 6.5f); lineTo(20f, 6.5f); lineTo(20f, 19.5f); lineTo(4f, 19.5f); close()
+            moveTo(4f, 10.5f); lineTo(20f, 10.5f)
+            moveTo(8f, 4f); lineTo(8f, 7.5f)
+            moveTo(16f, 4f); lineTo(16f, 7.5f)
+        }
+    }
+
+    val Book: ImageVector by lazy {
+        strokeIcon("OliveBook") {
+            moveTo(4f, 5.5f); lineTo(12f, 6.8f); lineTo(20f, 5.5f); lineTo(20f, 18.5f); lineTo(12f, 19.8f); lineTo(4f, 18.5f); close()
+            moveTo(12f, 6.8f); lineTo(12f, 19.8f)
+        }
+    }
+
     val StarFilled: ImageVector by lazy {
         ImageVector.Builder(
             name = "OliveStarFilled",

@@ -36,4 +36,6 @@ data class ReminderEntity(
     val isEnabled: Boolean = true,
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
+    @ColumnInfo(name = "calendar_event_id")
+    val calendarEventId: Long? = null,
 )

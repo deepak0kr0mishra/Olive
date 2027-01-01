@@ -45,7 +45,7 @@ import com.olive.diary.data.local.entity.SecretPageEntity
         ExpenseEntity::class,
         ReminderEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class OliveDatabase : RoomDatabase() {
@@ -209,13 +209,22 @@ abstract class OliveDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE profiles ADD COLUMN google_account_name TEXT")
+                db.execSQL("ALTER TABLE profiles ADD COLUMN google_calendar_id INTEGER")
+                db.execSQL("ALTER TABLE profiles ADD COLUMN google_calendar_name TEXT")
+                db.execSQL("ALTER TABLE reminders ADD COLUMN calendar_event_id INTEGER")
+            }
+        }
+
         fun build(context: Context): OliveDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 OliveDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .build()
         }

@@ -17,4 +17,10 @@ data class ProfileEntity(
     val syncId: String = UUID.randomUUID().toString(),
     @ColumnInfo(name = "updated_at")
     val updatedAt: Long = createdAt,
+    @ColumnInfo(name = "google_account_name")
+    val googleAccountName: String? = null,
+    @ColumnInfo(name = "google_calendar_id")
+    val googleCalendarId: Long? = null,
+    @ColumnInfo(name = "google_calendar_name")
+    val googleCalendarName: String? = null,
 )

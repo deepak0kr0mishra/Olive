@@ -33,6 +33,18 @@ interface ProfileDao {
     @Query("UPDATE profiles SET name = :name, updated_at = :updatedAt WHERE id = :profileId")
     suspend fun rename(profileId: Long, name: String, updatedAt: Long = System.currentTimeMillis())
 
+    @Query(
+        "UPDATE profiles SET google_account_name = :accountName, google_calendar_id = :calendarId, " +
+            "google_calendar_name = :calendarName, updated_at = :updatedAt WHERE id = :profileId",
+    )
+    suspend fun updateGoogleCalendar(
+        profileId: Long,
+        accountName: String?,
+        calendarId: Long?,
+        calendarName: String?,
+        updatedAt: Long = System.currentTimeMillis(),
+    )
+
     @Query("DELETE FROM profiles WHERE id = :profileId")
     suspend fun deleteById(profileId: Long)
 

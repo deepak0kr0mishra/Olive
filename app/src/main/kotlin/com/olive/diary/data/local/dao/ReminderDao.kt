@@ -16,6 +16,9 @@ interface ReminderDao {
     @Query("SELECT * FROM reminders ORDER BY profile_id ASC, trigger_at_millis ASC, id ASC")
     suspend fun getAll(): List<ReminderEntity>
 
+    @Query("SELECT * FROM reminders WHERE profile_id = :profileId ORDER BY trigger_at_millis ASC, id ASC")
+    suspend fun getByProfile(profileId: Long): List<ReminderEntity>
+
     @Query("SELECT * FROM reminders WHERE id = :id")
     suspend fun getById(id: Long): ReminderEntity?
 
@@ -44,6 +47,9 @@ interface ReminderDao {
 
     @Query("UPDATE reminders SET is_enabled = :isEnabled WHERE id = :reminderId AND profile_id = :profileId")
     suspend fun setEnabled(reminderId: Long, profileId: Long, isEnabled: Boolean)
+
+    @Query("UPDATE reminders SET calendar_event_id = :calendarEventId WHERE id = :reminderId AND profile_id = :profileId")
+    suspend fun setCalendarEventId(reminderId: Long, profileId: Long, calendarEventId: Long?)
 
     @Query("DELETE FROM reminders WHERE id = :reminderId AND profile_id = :profileId")
     suspend fun deleteById(reminderId: Long, profileId: Long)

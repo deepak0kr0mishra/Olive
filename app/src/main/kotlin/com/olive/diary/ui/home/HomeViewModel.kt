@@ -4,7 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.olive.diary.data.local.entity.CustomPageEntity
+import com.olive.diary.data.local.entity.DailyEntryEntity
+import com.olive.diary.data.local.entity.ExpenseEntity
+import com.olive.diary.data.local.entity.GoalEntity
+import com.olive.diary.data.local.entity.HabitEntity
 import com.olive.diary.data.local.entity.ProfileEntity
+import com.olive.diary.data.local.entity.ReminderEntity
+import com.olive.diary.data.model.PageDocument
 import com.olive.diary.data.repository.OliveRepository
 import com.olive.diary.ui.components.OliveDate2027
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -19,6 +25,19 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 
+data class HomeTodaySnapshot(
+    val hasWriting: Boolean = false,
+    val wordCount: Int = 0,
+    val dayRating: Int? = null,
+    val habitsRated: Int = 0,
+    val habitsTotal: Int = 0,
+    val goalsRated: Int = 0,
+    val goalsTotal: Int = 0,
+    val expenseTotal: Double = 0.0,
+    val expenseCount: Int = 0,
+    val upcomingRemindersCount: Int = 0,
+)
+
 data class HomeUiState(
     val isReady: Boolean = false,
     val activeProfile: ProfileEntity? = null,
@@ -27,9 +46,10 @@ data class HomeUiState(
     val nonEmptyDateIsos: Set<String> = emptySet(),
     val pinnedSlots: List<CustomPageEntity?> = listOf(null, null, null),
     val allCustomPages: List<CustomPageEntity> = emptyList(),
+    val todaySnapshot: HomeTodaySnapshot = HomeTodaySnapshot(),
 )
 
-/** ViewModel driving the single-screen Olive home calendar (Dec 2026 – Jan 2028), Today action, and 3 pinned slots. */
+/** ViewModel driving the Olive Home dashboard, monthly 2027 calendar, live Today snapshot, and pinned slots. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(
     private val repository: OliveRepository,
@@ -66,6 +86,51 @@ class HomeViewModel(
         repository.observeCustomPages(profileId)
     }
 
+    private val todaySnapshotFlow = combine(activeProfileIdFlow, _todayDate) { profileId, today ->
+        profileId to OliveDate2027.formatIso(OliveDate2027.todayClampedTo2027(today))
+    }.flatMapLatest { (profileId, todayIso) ->
+        combine(
+            repository.observeDailyEntries(profileId),
+            repository.observeHabits(profileId),
+            repository.observeHabitRatingsForDate(profileId, todayIso),
+            repository.observeActiveGoalsForDate(profileId, todayIso),
+            repository.observeGoalRatingsForDate(profileId, todayIso),
+            repository.observeExpensesForDate(profileId, todayIso),
+            repository.observeReminders(profileId),
+        ) { values ->
+            @Suppress("UNCHECKED_CAST")
+            val entries = values[0] as List<DailyEntryEntity>
+            @Suppress("UNCHECKED_CAST")
+            val habits = values[1] as List<HabitEntity>
+            @Suppress("UNCHECKED_CAST")
+            val habitRatings = values[2] as Map<Long, Int>
+            @Suppress("UNCHECKED_CAST")
+            val goals = values[3] as List<GoalEntity>
+            @Suppress("UNCHECKED_CAST")
+            val goalRatings = values[4] as Map<Long, Int>
+            @Suppress("UNCHECKED_CAST")
+            val expenses = values[5] as List<ExpenseEntity>
+            @Suppress("UNCHECKED_CAST")
+            val reminders = values[6] as List<ReminderEntity>
+
+            val todayEntry = entries.firstOrNull { it.dateIso == todayIso }
+            val doc = todayEntry?.let { PageDocument.deserialize(it.content) }
+            val nowMs = System.currentTimeMillis()
+            HomeTodaySnapshot(
+                hasWriting = doc?.hasMeaningfulContent() == true,
+                wordCount = doc?.wordCount() ?: 0,
+                dayRating = doc?.dayRating,
+                habitsRated = habitRatings.size,
+                habitsTotal = habits.size,
+                goalsRated = goalRatings.size,
+                goalsTotal = goals.size,
+                expenseTotal = expenses.sumOf { it.amount },
+                expenseCount = expenses.size,
+                upcomingRemindersCount = reminders.count { it.isEnabled && it.triggerAtMillis > nowMs },
+            )
+        }
+    }
+
     private val baseFlow = combine(
         activeProfileFlow,
         _selectedMonth,
@@ -86,8 +151,9 @@ class HomeViewModel(
     val uiState: StateFlow<HomeUiState> = combine(
         baseFlow,
         _todayDate,
-    ) { base, today ->
-        base.copy(todayDate = today)
+        todaySnapshotFlow,
+    ) { base, today, snapshot ->
+        base.copy(todayDate = today, todaySnapshot = snapshot)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -99,6 +165,7 @@ class HomeViewModel(
         if (_todayDate.value != now) {
             _todayDate.value = now
         }
+        repository.triggerAutoCalendarSync()
     }
 
     fun selectMonth(yearMonth: YearMonth) {

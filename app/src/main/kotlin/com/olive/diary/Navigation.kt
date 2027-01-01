@@ -12,7 +12,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +38,8 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.olive.diary.data.repository.OliveRepository
+import com.olive.diary.ui.components.OliveBottomBar
+import com.olive.diary.ui.components.OliveBottomDestination
 import com.olive.diary.ui.theme.LocalOlivePalette
 import com.olive.diary.ui.custompages.CustomPagesScreen
 import com.olive.diary.ui.custompages.CustomPagesViewModel
@@ -45,6 +49,8 @@ import com.olive.diary.ui.editor.DailyEditorScreen
 import com.olive.diary.ui.editor.DailyEditorViewModel
 import com.olive.diary.ui.home.HomeScreen
 import com.olive.diary.ui.home.HomeViewModel
+import com.olive.diary.ui.journal.JournalScreen
+import com.olive.diary.ui.journal.JournalViewModel
 import com.olive.diary.ui.profiles.ProfilesScreen
 import com.olive.diary.ui.profiles.ProfilesViewModel
 import com.olive.diary.ui.ratings.RatingsDashboardScreen
@@ -86,7 +92,39 @@ fun OliveNavigation(
         }
     }
 
+    fun navigateBottomTab(dest: OliveBottomDestination) {
+        val target = when (dest) {
+            OliveBottomDestination.HOME -> Home
+            OliveBottomDestination.JOURNAL -> Journal
+            OliveBottomDestination.TRACKERS -> HabitsGoals
+            OliveBottomDestination.STATS -> Statistics
+            OliveBottomDestination.SETTINGS -> Settings
+        }
+        if (backStack.lastOrNull() == target) return
+        while (backStack.size > 1) {
+            backStack.removeLastOrNull()
+        }
+        if (target != Home) {
+            backStack.add(target)
+        }
+    }
+
+    val currentBottomDest = when (backStack.lastOrNull()) {
+        Home -> OliveBottomDestination.HOME
+        Journal -> OliveBottomDestination.JOURNAL
+        HabitsGoals -> OliveBottomDestination.TRACKERS
+        Statistics -> OliveBottomDestination.STATS
+        Settings -> OliveBottomDestination.SETTINGS
+        else -> null
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth(),
+    ) {
     NavDisplay(
         backStack = backStack,
         onBack = ::popBack,
@@ -132,6 +170,19 @@ fun OliveNavigation(
                     onOpenStatistics = { backStack.add(Statistics) },
                     onOpenSettings = { backStack.add(Settings) },
                     onOpenProfiles = { backStack.add(Profiles) },
+                )
+            }
+
+            entry<Journal> {
+                val vm: JournalViewModel = viewModel(
+                    key = "journal_feed",
+                    factory = JournalViewModel.Factory(repository),
+                )
+                JournalScreen(
+                    viewModel = vm,
+                    onOpenDailyEntry = { dateIso -> backStack.add(DailyEditor(dateIso)) },
+                    onOpenCustomPage = { pageId -> backStack.add(CustomPageEditor(pageId)) },
+                    onOpenBookReader = { backStack.add(BookReader) },
                 )
             }
 
@@ -296,6 +347,17 @@ fun OliveNavigation(
             }
         },
     )
+    }
+
+    AnimatedVisibility(visible = currentBottomDest != null) {
+        currentBottomDest?.let { activeDest ->
+            OliveBottomBar(
+                current = activeDest,
+                onSelect = ::navigateBottomTab,
+            )
+        }
+    }
+    }
 
     val palette = LocalOlivePalette.current
     AnimatedVisibility(

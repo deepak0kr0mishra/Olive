@@ -54,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.olive.diary.data.local.entity.ReminderEntity
 import com.olive.diary.ui.components.OliveIcons
@@ -75,6 +77,10 @@ fun RemindersScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = LocalOlivePalette.current
     val context = LocalContext.current
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.syncToGoogleCalendarNow()
+    }
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingReminder by remember { mutableStateOf<ReminderEntity?>(null) }
@@ -129,6 +135,41 @@ fun RemindersScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (state.linkedCalendarAccount != null) {
+                item {
+                    PaperCard(borderColor = palette.primary) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Google Calendar Auto-Sync On",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = palette.ink,
+                                )
+                                Text(
+                                    text = "${state.linkedCalendarName ?: "Calendar"} (${state.linkedCalendarAccount}) · Always auto-synced",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.mutedInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "Auto ✓",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primary,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             if (!viewModel.canScheduleExactAlarms && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 item {
                     PaperCard(borderColor = palette.primary) {
@@ -329,8 +370,9 @@ private fun ReminderRowCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val calTag = if (reminder.calendarEventId != null) " · Google Calendar ✓" else ""
                 Text(
-                    text = "${parsedDate?.format(dateFmt) ?: reminder.dateIso} · $timeStr",
+                    text = "${parsedDate?.format(dateFmt) ?: reminder.dateIso} · $timeStr$calTag",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.primary,
                 )

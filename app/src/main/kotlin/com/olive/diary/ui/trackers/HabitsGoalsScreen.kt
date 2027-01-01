@@ -15,12 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,14 +45,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.olive.diary.data.local.entity.GoalEntity
 import com.olive.diary.data.local.entity.HabitEntity
+import com.olive.diary.ui.components.AnimatedStarRatingRow
+import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveDate2027
+import com.olive.diary.ui.components.OliveEmptyState
 import com.olive.diary.ui.components.OliveIcons
+import com.olive.diary.ui.components.OliveSegmentedTabs
 import com.olive.diary.ui.components.OliveTopBar
 import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.theme.LocalOlivePalette
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 
 private enum class TrackerTab(val label: String) {
@@ -76,12 +81,12 @@ fun HabitsGoalsScreen(
     var showCreateGoal by remember { mutableStateOf(false) }
     var editingGoal by remember { mutableStateOf<GoalEntity?>(null) }
     var deletingGoal by remember { mutableStateOf<GoalEntity?>(null) }
+    var inspectingGoal by remember { mutableStateOf<GoalWithStats?>(null) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
-            .navigationBarsPadding(),
+            .background(palette.background),
     ) {
         OliveTopBar(
             title = "Habits & Goals",
@@ -104,50 +109,25 @@ fun HabitsGoalsScreen(
             },
         )
 
-        // Tab Switcher
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            TrackerTab.entries.forEach { tab ->
-                val selected = selectedTab == tab
-                val bg by animateColorAsState(
-                    targetValue = if (selected) palette.primary else palette.surfaceCard,
-                    animationSpec = tween(160),
-                    label = "tab_bg_${tab.name}",
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(bg)
-                        .border(
-                            1.dp,
-                            if (selected) palette.primary else palette.border,
-                            RoundedCornerShape(8.dp),
-                        )
-                        .clickable { selectedTab = tab }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (selected) palette.onPrimary else palette.ink,
-                    )
-                }
-            }
-        }
+        // Unified Segmented Tab Switcher
+        OliveSegmentedTabs(
+            options = TrackerTab.entries.map { it.label },
+            selectedIndex = selectedTab.ordinal,
+            onSelect = { idx -> selectedTab = TrackerTab.entries[idx] },
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+        )
 
         if (selectedTab == TrackerTab.HABITS) {
             if (state.habits.isEmpty()) {
-                EmptyTrackerState(
-                    message = "No daily habits yet. Add habits to rate 1–5 stars on every 2027 daily page.",
-                    buttonLabel = "Add Habit",
-                    onAdd = { showCreateHabit = true },
-                )
+                Box(modifier = Modifier.padding(20.dp)) {
+                    OliveEmptyState(
+                        icon = OliveIcons.Target,
+                        title = "No daily habits yet",
+                        message = "Add habits to rate 1–5 stars on every daily page and uncover patterns over time.",
+                        actionLabel = "Add Habit",
+                        onAction = { showCreateHabit = true },
+                    )
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -156,48 +136,128 @@ fun HabitsGoalsScreen(
                 ) {
                     items(state.habits, key = { it.habit.id }) { item ->
                         PaperCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.habit.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = palette.ink,
-                                    )
-                                    val statsText = if (item.averageStars != null) {
-                                        String.format(
-                                            Locale.US,
-                                            "Avg %.1f ★ · %d day(s)",
-                                            item.averageStars,
-                                            item.ratedCount,
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = item.habit.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = palette.ink,
+                                            )
+                                            if (item.currentStreak >= 2) {
+                                                Text(
+                                                    text = "${item.currentStreak}d streak",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.primary,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(palette.accentTint)
+                                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        val statsText = if (item.averageStars != null) {
+                                            String.format(
+                                                Locale.US,
+                                                "Avg %.1f ★ · %d day(s) rated",
+                                                item.averageStars,
+                                                item.ratedCount,
+                                            )
+                                        } else {
+                                            "Rate daily on pages or directly below"
+                                        }
+                                        Text(
+                                            text = statsText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.mutedInk,
                                         )
-                                    } else {
-                                        "Appears on all 365 daily pages"
                                     }
+                                    IconButton(onClick = { renamingHabit = item.habit }) {
+                                        Icon(
+                                            imageVector = OliveIcons.Edit,
+                                            contentDescription = "Rename habit",
+                                            tint = palette.mutedInk,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(onClick = { deletingHabit = item.habit }) {
+                                        Icon(
+                                            imageVector = OliveIcons.Trash,
+                                            contentDescription = "Delete habit",
+                                            tint = palette.mutedInk,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+
+                                // Weekly 7-day dots (completed >=4★, partial 1-3★, pending/missed)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        item.last7Days.forEach { (d, score) ->
+                                            val dow = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()).take(1)
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            when {
+                                                                score >= 4 -> palette.primary
+                                                                score in 1..3 -> palette.primaryMuted.copy(alpha = 0.45f)
+                                                                else -> palette.background
+                                                            },
+                                                        )
+                                                        .border(
+                                                            width = if (d == state.todayDate) 1.5.dp else 0.8.dp,
+                                                            color = if (d == state.todayDate) palette.ink else palette.border,
+                                                            shape = CircleShape,
+                                                        ),
+                                                )
+                                                Text(
+                                                    text = dow,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (d == state.todayDate) palette.ink else palette.mutedInk,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HairlineDivider()
+                                // Quick 1-tap Today Habit Completion
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
-                                        text = statsText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.mutedInk,
+                                        text = if (item.todayRating > 0) "Today · ${item.todayRating}★" else "Rate today",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (item.todayRating > 0) palette.primary else palette.mutedInk,
                                     )
-                                }
-                                IconButton(onClick = { renamingHabit = item.habit }) {
-                                    Icon(
-                                        imageVector = OliveIcons.Edit,
-                                        contentDescription = "Rename habit",
-                                        tint = palette.mutedInk,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                IconButton(onClick = { deletingHabit = item.habit }) {
-                                    Icon(
-                                        imageVector = OliveIcons.Trash,
-                                        contentDescription = "Delete habit",
-                                        tint = palette.mutedInk,
-                                        modifier = Modifier.size(18.dp),
+                                    AnimatedStarRatingRow(
+                                        rating = item.todayRating,
+                                        readOnly = false,
+                                        onRate = { stars -> viewModel.rateHabitToday(item.habit.id, stars) },
                                     )
                                 }
                             }
@@ -207,58 +267,115 @@ fun HabitsGoalsScreen(
             }
         } else {
             if (state.goals.isEmpty()) {
-                EmptyTrackerState(
-                    message = "No goals yet. Goals appear only on daily pages between their start and end dates.",
-                    buttonLabel = "Add Goal",
-                    onAdd = { showCreateGoal = true },
-                )
+                Box(modifier = Modifier.padding(20.dp)) {
+                    OliveEmptyState(
+                        icon = OliveIcons.Calendar,
+                        title = "No goals set yet",
+                        message = "Goals appear only on daily pages between their start and end dates.",
+                        actionLabel = "Add Goal",
+                        onAction = { showCreateGoal = true },
+                    )
+                }
             } else {
                 val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
+                val today2027 = remember { OliveDate2027.todayClampedTo2027() }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(state.goals, key = { it.goal.id }) { item ->
-                        val startLabel = OliveDate2027.parse2027Date(item.goal.startDateIso).format(dateFmt)
-                        val endLabel = OliveDate2027.parse2027Date(item.goal.endDateIso).format(dateFmt)
-                        PaperCard(modifier = Modifier.fillMaxWidth()) {
-                            Row(
+                        val startD = OliveDate2027.parse2027Date(item.goal.startDateIso)
+                        val endD = OliveDate2027.parse2027Date(item.goal.endDateIso)
+                        val startLabel = startD.format(dateFmt)
+                        val endLabel = endD.format(dateFmt)
+                        val statusLabel = when {
+                            today2027.isBefore(startD) -> "Upcoming"
+                            today2027.isAfter(endD) -> "Completed"
+                            else -> "Active"
+                        }
+                        val isActiveGoal = statusLabel == "Active"
+                        PaperCard(
+                            borderColor = if (isActiveGoal) palette.primary.copy(alpha = 0.45f) else palette.border,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { inspectingGoal = item },
+                        ) {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.goal.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = palette.ink,
-                                    )
-                                    val stats = item.averageStars?.let {
-                                        String.format(Locale.US, " · Avg %.1f ★", it)
-                                    }.orEmpty()
-                                    Text(
-                                        text = "$startLabel – $endLabel, 2027$stats",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.mutedInk,
-                                    )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = item.goal.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = palette.ink,
+                                            )
+                                            Text(
+                                                text = statusLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isActiveGoal) palette.onPrimary else palette.mutedInk,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (isActiveGoal) palette.primary else palette.background)
+                                                    .border(0.6.dp, if (isActiveGoal) palette.primary else palette.border, RoundedCornerShape(10.dp))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        val stats = item.averageStars?.let {
+                                            String.format(Locale.US, " · Avg %.1f ★ (%d/%dd)", it, item.ratedCount, item.spanDays)
+                                        } ?: " · ${item.ratedCount}/${item.spanDays}d"
+                                        Text(
+                                            text = "$startLabel – $endLabel$stats",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.mutedInk,
+                                        )
+                                    }
+                                    IconButton(onClick = { editingGoal = item.goal }) {
+                                        Icon(
+                                            imageVector = OliveIcons.Edit,
+                                            contentDescription = "Edit goal",
+                                            tint = palette.mutedInk,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(onClick = { deletingGoal = item.goal }) {
+                                        Icon(
+                                            imageVector = OliveIcons.Trash,
+                                            contentDescription = "Delete goal",
+                                            tint = palette.mutedInk,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
-                                IconButton(onClick = { editingGoal = item.goal }) {
-                                    Icon(
-                                        imageVector = OliveIcons.Edit,
-                                        contentDescription = "Edit goal",
-                                        tint = palette.mutedInk,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                IconButton(onClick = { deletingGoal = item.goal }) {
-                                    Icon(
-                                        imageVector = OliveIcons.Trash,
-                                        contentDescription = "Delete goal",
-                                        tint = palette.mutedInk,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                // Span coverage progress bar
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = 8.dp)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(palette.background)
+                                        .border(0.5.dp, palette.border, RoundedCornerShape(3.dp)),
+                                ) {
+                                    if (item.coverageFraction > 0f) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(item.coverageFraction)
+                                                .height(6.dp)
+                                                .background(palette.primary),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -361,6 +478,86 @@ fun HabitsGoalsScreen(
             },
             onDismiss = { deletingGoal = null },
         )
+    }
+
+    val goalToInspect = inspectingGoal
+    if (goalToInspect != null) {
+        val liveGoal = state.goals.firstOrNull { it.goal.id == goalToInspect.goal.id } ?: goalToInspect
+        val fullFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()) }
+        val startD = OliveDate2027.parse2027Date(liveGoal.goal.startDateIso)
+        val endD = OliveDate2027.parse2027Date(liveGoal.goal.endDateIso)
+        val pct = (liveGoal.coverageFraction * 100f).toInt()
+        val isActiveNow = !state.todayDate.isBefore(startD) && !state.todayDate.isAfter(endD)
+
+        Dialog(onDismissRequest = { inspectingGoal = null }) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.background,
+                border = BorderStroke(1.dp, palette.border),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(text = liveGoal.goal.title, style = MaterialTheme.typography.titleLarge, color = palette.ink)
+                    Text(
+                        text = "${startD.format(fullFmt)} – ${endD.format(fullFmt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedInk,
+                    )
+                    HairlineDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Text("Coverage", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Text("$pct% (${liveGoal.ratedCount}/${liveGoal.spanDays}d)", style = MaterialTheme.typography.titleSmall, color = palette.ink)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("Avg Rating", style = MaterialTheme.typography.labelSmall, color = palette.mutedInk)
+                            Text(
+                                text = liveGoal.averageStars?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.primary,
+                            )
+                        }
+                    }
+                    if (isActiveNow) {
+                        HairlineDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Update today",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.ink,
+                            )
+                            AnimatedStarRatingRow(
+                                rating = liveGoal.todayRating,
+                                readOnly = false,
+                                onRate = { stars -> viewModel.rateGoalToday(liveGoal.goal.id, stars) },
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(
+                            onClick = {
+                                inspectingGoal = null
+                                editingGoal = liveGoal.goal
+                            },
+                        ) {
+                            Text("Edit", color = palette.primary)
+                        }
+                        TextButton(onClick = { inspectingGoal = null }) {
+                            Text("Close", color = palette.mutedInk)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -36,8 +37,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
@@ -80,11 +83,14 @@ import com.olive.diary.data.local.entity.CustomPageEntity
 import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveDate2027
 import com.olive.diary.ui.components.OliveIcons
+import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.components.ProfileMonogramBadge
 import com.olive.diary.ui.theme.LocalOlivePalette
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.YearMonth
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
@@ -156,107 +162,239 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.background)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .statusBarsPadding(),
         ) {
-            // 1. Top Bar: Menu (left), Olive 2027 (center), Circular Profile icon (right)
+            // 1. Top Bar: Menu (left), Olive 2027 (center), Search + Profile icon (right)
             HomeTopBar(
                 profileName = state.activeProfile?.name ?: "P",
                 onMenuClick = { scope.launch { drawerState.open() } },
+                onSearchClick = onOpenSearch,
                 onProfileClick = onOpenProfiles,
             )
             HairlineDivider()
 
-            // Main single-screen layout: Calendar + Today Button + 3 Pinned Slots
+            // Main Dashboard: Greeting + Today's Pulse + Monthly Calendar + Shortcuts + 3 Pinned Slots
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // 2. Monthly Calendar Grid
-                Column(
+                val greeting = remember {
+                    when (LocalTime.now().hour) {
+                        in 4..11 -> "Good morning"
+                        in 12..16 -> "Good afternoon"
+                        else -> "Good evening"
+                    }
+                }
+                val profileTitle = state.activeProfile?.name ?: "Personal"
+                val today2027 = OliveDate2027.todayClampedTo2027(state.todayDate)
+                val todayIso = OliveDate2027.formatIso(today2027)
+
+                // Personal Greeting & Date
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    MonthHeaderBar(
-                        selectedMonth = state.selectedMonth,
-                        onPreviousMonth = { viewModel.stepMonth(-1) },
-                        onNextMonth = { viewModel.stepMonth(1) },
-                        onMonthTitleClick = { showMonthPicker = true },
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    AnimatedContent(
-                        targetState = state.selectedMonth,
-                        transitionSpec = {
-                            val forward = targetState >= initialState
-                            (slideInHorizontally(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                                initialOffsetX = { width -> if (forward) width / 8 else -width / 8 },
-                            ) + fadeIn(tween(180))) togetherWith
-                                (slideOutHorizontally(
-                                    animationSpec = tween(180, easing = FastOutSlowInEasing),
-                                    targetOffsetX = { width -> if (forward) -width / 8 else width / 8 },
-                                ) + fadeOut(tween(150)))
-                        },
-                        label = "calendar_month_transition",
-                    ) { targetMonth ->
-                        CalendarGrid2027(
-                            yearMonth = targetMonth,
-                            today2027 = OliveDate2027.todayClampedTo2027(state.todayDate),
-                            nonEmptyDateIsos = state.nonEmptyDateIsos,
-                            onDateClick = { date ->
-                                onOpenDailyEntry(OliveDate2027.formatIso(date))
-                            },
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "$greeting, $profileTitle",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = palette.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = OliveDate2027.formatTodayBanner(state.todayDate),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedInk,
+                        )
+                    }
+                    if (!state.activeProfile?.googleAccountName.isNullOrBlank()) {
+                        Text(
+                            text = "Cal Sync On",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.surfaceCard)
+                                .border(0.8.dp, palette.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                 }
 
-                // 3. Today's date/day label + prominent "Today" button right below the calendar
+                // Today's Journal Pulse + Write Today CTA
+                val snap = state.todaySnapshot
                 val todayInteraction = remember { MutableInteractionSource() }
                 val todayPressed by todayInteraction.collectIsPressedAsState()
                 val todayScale by animateFloatAsState(
-                    targetValue = if (todayPressed) 0.96f else 1f,
-                    animationSpec = tween(100, easing = FastOutSlowInEasing),
+                    targetValue = if (todayPressed) 0.98f else 1f,
+                    animationSpec = tween(110, easing = FastOutSlowInEasing),
                     label = "today_button_scale",
                 )
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = OliveDate2027.formatTodayBanner(state.todayDate),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.mutedInk,
-                    )
-                    Button(
-                        onClick = {
-                            val today = OliveDate2027.todayClampedTo2027(state.todayDate)
-                            onOpenDailyEntry(OliveDate2027.formatIso(today))
-                        },
-                        interactionSource = todayInteraction,
-                        modifier = Modifier.graphicsLayer {
+                PaperCard(
+                    cornerRadius = 16.dp,
+                    backgroundColor = palette.accentTint,
+                    borderColor = palette.primary.copy(alpha = 0.28f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
                             scaleX = todayScale
                             scaleY = todayScale
                         },
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primary,
-                            contentColor = palette.onPrimary,
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(
-                            defaultElevation = 0.dp,
-                            pressedElevation = 0.dp,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 40.dp, vertical = 14.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(
-                            text = "Today",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (snap.hasWriting) "Today's Entry" else "Fresh Page Ready",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.ink,
+                                )
+                                Text(
+                                    text = if (snap.hasWriting) {
+                                        "${snap.wordCount} word(s) written today"
+                                    } else {
+                                        "Capture thoughts, habits, or expenses"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.mutedInk,
+                                )
+                            }
+                            Button(
+                                onClick = { onOpenDailyEntry(todayIso) },
+                                interactionSource = todayInteraction,
+                                shape = RoundedCornerShape(20.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.primary,
+                                    contentColor = palette.onPrimary,
+                                ),
+                                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = if (snap.hasWriting) "Open Today" else "Write Today",
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+
+                        val hasPills = snap.dayRating != null || snap.habitsTotal > 0 ||
+                            snap.goalsTotal > 0 || snap.expenseCount > 0
+                        if (hasPills) {
+                            HairlineDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                snap.dayRating?.let { r ->
+                                    HomePulseChip(label = "Day ★ $r/5", highlighted = true)
+                                }
+                                if (snap.habitsTotal > 0) {
+                                    HomePulseChip(
+                                        label = "Habits ${snap.habitsRated}/${snap.habitsTotal}",
+                                        highlighted = snap.habitsRated > 0,
+                                    )
+                                }
+                                if (snap.goalsTotal > 0) {
+                                    HomePulseChip(
+                                        label = "Goals ${snap.goalsRated}/${snap.goalsTotal}",
+                                        highlighted = snap.goalsRated > 0,
+                                    )
+                                }
+                                if (snap.expenseCount > 0) {
+                                    val amt = if (snap.expenseTotal % 1.0 == 0.0) {
+                                        String.format(Locale.getDefault(), "%,.0f", snap.expenseTotal)
+                                    } else {
+                                        String.format(Locale.getDefault(), "%,.2f", snap.expenseTotal)
+                                    }
+                                    HomePulseChip(label = "Spend $amt", highlighted = true)
+                                }
+                            }
+                        }
                     }
+                }
+
+                // 2. Monthly Calendar Grid inside PaperCard
+                PaperCard(
+                    cornerRadius = 14.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        MonthHeaderBar(
+                            selectedMonth = state.selectedMonth,
+                            onPreviousMonth = { viewModel.stepMonth(-1) },
+                            onNextMonth = { viewModel.stepMonth(1) },
+                            onMonthTitleClick = { showMonthPicker = true },
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        AnimatedContent(
+                            targetState = state.selectedMonth,
+                            transitionSpec = {
+                                val forward = targetState >= initialState
+                                (slideInHorizontally(
+                                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                    initialOffsetX = { width -> if (forward) width / 8 else -width / 8 },
+                                ) + fadeIn(tween(180))) togetherWith
+                                    (slideOutHorizontally(
+                                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                        targetOffsetX = { width -> if (forward) -width / 8 else width / 8 },
+                                    ) + fadeOut(tween(150)))
+                            },
+                            label = "calendar_month_transition",
+                        ) { targetMonth ->
+                            CalendarGrid2027(
+                                yearMonth = targetMonth,
+                                today2027 = today2027,
+                                nonEmptyDateIsos = state.nonEmptyDateIsos,
+                                onDateClick = { date ->
+                                    onOpenDailyEntry(OliveDate2027.formatIso(date))
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Quick Notebook Shortcuts
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HomeQuickShortcut(
+                        label = "Reader",
+                        onClick = onOpenBookReader,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HomeQuickShortcut(
+                        label = if (snap.upcomingRemindersCount > 0) {
+                            "Reminders (${snap.upcomingRemindersCount})"
+                        } else {
+                            "Reminders"
+                        },
+                        onClick = onOpenReminders,
+                        modifier = Modifier.weight(1.25f),
+                    )
+                    HomeQuickShortcut(
+                        label = "Search",
+                        onClick = onOpenSearch,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
 
                 // 4. Bottom Row: 3 Pinned Page Slots (swipe up or tap handle for All Pages)
@@ -312,6 +450,7 @@ fun HomeScreen(
 private fun HomeTopBar(
     profileName: String,
     onMenuClick: () -> Unit,
+    onSearchClick: () -> Unit,
     onProfileClick: () -> Unit,
 ) {
     val palette = LocalOlivePalette.current
@@ -349,12 +488,80 @@ private fun HomeTopBar(
             )
         }
 
-        ProfileMonogramBadge(
-            name = profileName,
-            onClick = onProfileClick,
+        Row(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = onSearchClick,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = OliveIcons.Search,
+                    contentDescription = "Search",
+                    tint = palette.mutedInk,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            ProfileMonogramBadge(
+                name = profileName,
+                onClick = onProfileClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomePulseChip(
+    label: String,
+    highlighted: Boolean,
+) {
+    val palette = LocalOlivePalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (highlighted) palette.primary.copy(alpha = 0.12f) else palette.background)
+            .border(
+                0.8.dp,
+                if (highlighted) palette.primary.copy(alpha = 0.45f) else palette.border,
+                RoundedCornerShape(8.dp),
+            )
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (highlighted) palette.primary else palette.mutedInk,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun HomeQuickShortcut(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOlivePalette.current
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.surfaceCard)
+            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

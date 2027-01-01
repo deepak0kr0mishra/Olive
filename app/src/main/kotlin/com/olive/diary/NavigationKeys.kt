@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object Home : NavKey
 
+@Serializable data object Journal : NavKey
+
 @Serializable data class DailyEditor(val dateIso: String) : NavKey
 
 @Serializable data class CustomPageEditor(val pageId: Long) : NavKey

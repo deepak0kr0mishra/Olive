@@ -15,6 +15,9 @@ import com.olive.diary.data.backup.BackupProfile
 import com.olive.diary.data.backup.BackupReminder
 import com.olive.diary.data.backup.OliveBackup
 import com.olive.diary.data.backup.OliveEncryptedBackupEnvelope
+import com.olive.diary.data.calendar.CalendarEventItem
+import com.olive.diary.data.calendar.DeviceCalendar
+import com.olive.diary.data.calendar.GoogleCalendarSyncManager
 import com.olive.diary.data.local.OliveDatabase
 import com.olive.diary.data.local.dao.PinnedSlotWithPage
 import com.olive.diary.data.local.entity.CustomPageEntity
@@ -83,6 +86,7 @@ class OliveRepository(
     val mediaStorage: MediaStorage? = null,
     val autoBackupManager: AutoBackupManager? = null,
     val reminderScheduler: OliveReminderScheduler? = null,
+    val googleCalendarSyncManager: GoogleCalendarSyncManager? = null,
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val profileDao = database.profileDao()
@@ -98,7 +102,9 @@ class OliveRepository(
 
     private val initMutex = Mutex()
     private val autoBackupMutex = Mutex()
+    private val calendarSyncMutex = Mutex()
     private var autoBackupJob: Job? = null
+    private var calendarRetryJob: Job? = null
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -165,7 +171,7 @@ class OliveRepository(
 
     /** Ensures at least one profile exists with pre-seeded custom pages and pinned slots. */
     suspend fun ensureInitialized(): Long = initMutex.withLock {
-        withContext(Dispatchers.IO) {
+        val profileId = withContext(Dispatchers.IO) {
             val existing = profileDao.getAll()
             if (existing.isEmpty()) {
                 val createdId = createProfileInternal(DEFAULT_PROFILE_NAME)
@@ -180,10 +186,13 @@ class OliveRepository(
             }
             validActive
         }
+        triggerAutoCalendarSync(profileId)
+        return profileId
     }
 
     fun switchProfile(profileId: Long) {
         preferences.setActiveProfileId(profileId)
+        triggerAutoCalendarSync(profileId)
     }
 
     suspend fun createProfile(name: String): Long {
@@ -773,7 +782,9 @@ class OliveRepository(
         )
         return withContext(Dispatchers.IO) {
             val id = reminderDao.insert(entity)
-            reminderScheduler?.schedule(entity.copy(id = id))
+            val savedEntity = entity.copy(id = id)
+            reminderScheduler?.schedule(savedEntity)
+            syncSingleReminderUpsert(profileId, savedEntity)
             scheduleAutoBackup()
             id
         }
@@ -804,18 +815,39 @@ class OliveRepository(
                 triggerAtMillis = triggerAtMillis,
                 isEnabled = isEnabled,
             )
-            reminderDao.getById(reminderId)?.let { reminderScheduler?.schedule(it) }
+            reminderDao.getById(reminderId)?.let { rem ->
+                if (rem.isEnabled) {
+                    reminderScheduler?.schedule(rem)
+                    syncSingleReminderUpsert(profileId, rem)
+                } else {
+                    reminderScheduler?.cancel(reminderId)
+                    rem.calendarEventId?.let { evId ->
+                        googleCalendarSyncManager?.deleteEvent(evId)
+                        reminderDao.setCalendarEventId(reminderId, profileId, null)
+                        requestGoogleSyncIfLinked(profileId)
+                    }
+                }
+            }
             scheduleAutoBackup()
         }
     }
 
     suspend fun toggleReminderEnabled(profileId: Long, reminderId: Long, isEnabled: Boolean) {
         withContext(Dispatchers.IO) {
+            val existing = reminderDao.getById(reminderId)
             reminderDao.setEnabled(reminderId, profileId, isEnabled)
             if (isEnabled) {
-                reminderDao.getById(reminderId)?.let { reminderScheduler?.schedule(it) }
+                reminderDao.getById(reminderId)?.let { rem ->
+                    reminderScheduler?.schedule(rem)
+                    syncSingleReminderUpsert(profileId, rem)
+                }
             } else {
                 reminderScheduler?.cancel(reminderId)
+                existing?.calendarEventId?.let { evId ->
+                    googleCalendarSyncManager?.deleteEvent(evId)
+                    reminderDao.setCalendarEventId(reminderId, profileId, null)
+                    requestGoogleSyncIfLinked(profileId)
+                }
             }
             scheduleAutoBackup()
         }
@@ -823,9 +855,148 @@ class OliveRepository(
 
     suspend fun deleteReminder(profileId: Long, reminderId: Long) {
         withContext(Dispatchers.IO) {
+            val existing = reminderDao.getById(reminderId)
             reminderScheduler?.cancel(reminderId)
+            existing?.calendarEventId?.let { evId ->
+                googleCalendarSyncManager?.deleteEvent(evId)
+                requestGoogleSyncIfLinked(profileId)
+            }
             reminderDao.deleteById(reminderId, profileId)
             scheduleAutoBackup()
+        }
+    }
+
+    // --- Google Calendar Sync (Per-Profile, via CalendarContract) ---
+
+    fun hasCalendarPermissions(): Boolean =
+        googleCalendarSyncManager?.hasCalendarPermissions() == true
+
+    suspend fun listDeviceCalendars(): List<DeviceCalendar> = withContext(Dispatchers.IO) {
+        googleCalendarSyncManager?.listGoogleCalendars().orEmpty()
+    }
+
+    suspend fun linkGoogleCalendar(profileId: Long, calendar: DeviceCalendar): Int {
+        return withContext(Dispatchers.IO) {
+            profileDao.updateGoogleCalendar(
+                profileId = profileId,
+                accountName = calendar.accountName,
+                calendarId = calendar.calendarId,
+                calendarName = calendar.displayName,
+            )
+            val syncedCount = syncProfileRemindersToGoogleCalendar(profileId)
+            scheduleAutoBackup()
+            syncedCount
+        }
+    }
+
+    suspend fun unlinkGoogleCalendar(profileId: Long) {
+        withContext(Dispatchers.IO) {
+            profileDao.updateGoogleCalendar(
+                profileId = profileId,
+                accountName = null,
+                calendarId = null,
+                calendarName = null,
+            )
+            scheduleAutoBackup()
+        }
+    }
+
+    fun triggerAutoCalendarSync(profileId: Long? = preferences.activeProfileId.value) {
+        val targetId = profileId ?: return
+        val manager = googleCalendarSyncManager ?: return
+        if (!manager.hasCalendarPermissions()) return
+        calendarRetryJob?.cancel()
+        calendarRetryJob = appScope.launch {
+            runCatching {
+                syncProfileRemindersToGoogleCalendar(targetId)
+            }
+        }
+    }
+
+    suspend fun syncAllLinkedProfilesToGoogleCalendar() {
+        val manager = googleCalendarSyncManager ?: return
+        if (!manager.hasCalendarPermissions()) return
+        withContext(Dispatchers.IO) {
+            profileDao.getAll()
+                .filter { it.googleCalendarId != null }
+                .forEach { profile ->
+                    runCatching { syncProfileRemindersToGoogleCalendar(profile.id) }
+                }
+        }
+    }
+
+    suspend fun syncProfileRemindersToGoogleCalendar(profileId: Long): Int {
+        val manager = googleCalendarSyncManager ?: return 0
+        if (!manager.hasCalendarPermissions()) return 0
+        return calendarSyncMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val profile = profileDao.getById(profileId) ?: return@withContext 0
+                val calendarId = profile.googleCalendarId ?: return@withContext 0
+                manager.ensureSyncEnabled(profile.googleAccountName)
+                val reminders = reminderDao.getByProfile(profileId).filter { it.isEnabled }
+                var syncedCount = 0
+                reminders.forEach { reminder ->
+                    val eventId = manager.upsertReminderEvent(
+                        calendarId = calendarId,
+                        existingEventId = reminder.calendarEventId,
+                        reminder = reminder,
+                    )
+                    if (eventId != null && eventId != reminder.calendarEventId) {
+                        reminderDao.setCalendarEventId(reminder.id, profileId, eventId)
+                    }
+                    if (eventId != null) syncedCount++
+                }
+                manager.requestCalendarSync(profile.googleAccountName)
+                scheduleDelayedSyncRetry(profile.googleAccountName)
+                syncedCount
+            }
+        }
+    }
+
+    suspend fun loadGoogleEventsForDate(profileId: Long, dateIso: String): List<CalendarEventItem> {
+        val manager = googleCalendarSyncManager ?: return emptyList()
+        if (!manager.hasCalendarPermissions()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            val profile = profileDao.getById(profileId) ?: return@withContext emptyList()
+            val calendarId = profile.googleCalendarId ?: return@withContext emptyList()
+            val calName = profile.googleCalendarName ?: profile.googleAccountName ?: "Google Calendar"
+            manager.loadEventsForDate(calendarId, dateIso, calName)
+        }
+    }
+
+    private suspend fun syncSingleReminderUpsert(profileId: Long, reminder: ReminderEntity) {
+        val manager = googleCalendarSyncManager ?: return
+        if (!manager.hasCalendarPermissions() || !reminder.isEnabled) return
+        val profile = profileDao.getById(profileId) ?: return
+        val calendarId = profile.googleCalendarId ?: return
+        val eventId = manager.upsertReminderEvent(
+            calendarId = calendarId,
+            existingEventId = reminder.calendarEventId,
+            reminder = reminder,
+        )
+        if (eventId != null && eventId != reminder.calendarEventId) {
+            reminderDao.setCalendarEventId(reminder.id, profileId, eventId)
+        }
+        manager.requestCalendarSync(profile.googleAccountName)
+        scheduleDelayedSyncRetry(profile.googleAccountName)
+    }
+
+    private suspend fun requestGoogleSyncIfLinked(profileId: Long) {
+        val manager = googleCalendarSyncManager ?: return
+        val profile = profileDao.getById(profileId) ?: return
+        if (profile.googleCalendarId != null) {
+            manager.requestCalendarSync(profile.googleAccountName)
+            scheduleDelayedSyncRetry(profile.googleAccountName)
+        }
+    }
+
+    private fun scheduleDelayedSyncRetry(accountName: String?) {
+        val manager = googleCalendarSyncManager ?: return
+        val clean = accountName?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        appScope.launch {
+            delay(3_500L)
+            manager.requestCalendarSync(clean)
         }
     }
 
@@ -913,6 +1084,9 @@ class OliveRepository(
                             createdAt = rem.createdAt,
                         )
                     },
+                    googleAccountName = profile.googleAccountName,
+                    googleCalendarId = profile.googleCalendarId,
+                    googleCalendarName = profile.googleCalendarName,
                 )
             }
 
@@ -1019,6 +1193,9 @@ class OliveRepository(
                         ProfileEntity(
                             name = backupProfile.name.trim().ifEmpty { DEFAULT_PROFILE_NAME },
                             createdAt = backupProfile.createdAt,
+                            googleAccountName = backupProfile.googleAccountName,
+                            googleCalendarId = backupProfile.googleCalendarId,
+                            googleCalendarName = backupProfile.googleCalendarName,
                         ),
                     )
                     if (firstNewProfileId == null) firstNewProfileId = profileId
@@ -1158,6 +1335,7 @@ class OliveRepository(
             previousProfiles.forEach { old ->
                 runCatching { secretCipher.deleteKey(old.id) }
             }
+            triggerAutoCalendarSync(preferences.activeProfileId.value)
         }
     }
 

@@ -1,6 +1,9 @@
 package com.olive.diary.ui.editor
 
+import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -49,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,18 +62,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.olive.diary.data.calendar.CalendarEventItem
 import com.olive.diary.data.local.entity.ExpenseEntity
 import com.olive.diary.data.repository.OliveRepository
 import com.olive.diary.ui.components.AnimatedStarRatingRow
+import com.olive.diary.ui.components.DayRatingWheelDialog
 import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveDate2027
 import com.olive.diary.ui.components.OliveIcons
 import com.olive.diary.ui.components.OliveTopBar
 import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.components.RichPaperEditorBody
-import com.olive.diary.ui.components.SaveStatusLabel
+import com.olive.diary.ui.components.RotaryAmountWheel
+import com.olive.diary.ui.components.SaveStatus
 import com.olive.diary.ui.theme.LocalOlivePalette
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -130,9 +139,23 @@ private fun DailyEditorPagePane(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = LocalOlivePalette.current
+    val context = LocalContext.current
     var showLockWarningDialog by remember { mutableStateOf(false) }
-    var trackersExpanded by remember { mutableStateOf(true) }
-    var expensesExpanded by remember { mutableStateOf(false) }
+    var showDayRatingDialog by remember { mutableStateOf(false) }
+    var showExpensesDialog by remember { mutableStateOf(false) }
+    var trackersExpanded by remember { mutableStateOf(false) }
+    var calendarExpanded by remember { mutableStateOf(false) }
+
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val granted = result[Manifest.permission.READ_CALENDAR] == true &&
+            result[Manifest.permission.WRITE_CALENDAR] == true
+        if (granted) {
+            viewModel.refreshGoogleCalendarEvents()
+            calendarExpanded = true
+        }
+    }
 
     val navigateBack = {
         viewModel.flushSave()
@@ -147,6 +170,10 @@ private fun DailyEditorPagePane(
         }
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshGoogleCalendarEvents()
+        viewModel.requestBackgroundCalendarSync()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         viewModel.flushSave()
     }
@@ -158,6 +185,11 @@ private fun DailyEditorPagePane(
     }
 
     val isLocked = state.document.isLocked
+    val saveSuffix = when (state.saveStatus) {
+        SaveStatus.SAVING -> " · Saving…"
+        SaveStatus.SAVED -> " · Saved"
+        SaveStatus.IDLE -> ""
+    }
 
     Column(
         modifier = Modifier
@@ -169,47 +201,67 @@ private fun DailyEditorPagePane(
             subtitle = if (isLocked) {
                 "Locked · ${state.document.wordCount()} words"
             } else {
-                "${state.document.wordCount()} words"
+                "${state.document.wordCount()} words$saveSuffix"
             },
             onBack = navigateBack,
             actions = {
                 if (!state.isLoading) {
                     val hasExpenses = state.expenses.isNotEmpty()
                     val expensePillLabel = if (hasExpenses) {
-                        "Expenses · ${formatExpenseAmount(state.dailyExpenseTotal)}"
+                        "Exp · ${formatExpenseAmount(state.dailyExpenseTotal)}"
                     } else {
-                        "+ Expenses"
+                        "+ Exp"
                     }
+                    // 1. Expense button
                     Box(
                         modifier = Modifier
                             .padding(end = 6.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                if (expensesExpanded) palette.primary else palette.surfaceCard,
-                            )
+                            .background(if (hasExpenses) palette.primaryMuted.copy(alpha = 0.2f) else palette.surfaceCard)
                             .border(
                                 1.dp,
-                                if (expensesExpanded || hasExpenses) palette.primary else palette.border,
+                                if (hasExpenses) palette.primary else palette.border,
                                 RoundedCornerShape(14.dp),
                             )
-                            .clickable { expensesExpanded = !expensesExpanded }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .clickable { showExpensesDialog = true }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
                         Text(
                             text = expensePillLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = if (expensesExpanded) palette.onPrimary else palette.ink,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (hasExpenses) palette.primary else palette.ink,
                             maxLines = 1,
                         )
                     }
-                }
-                SaveStatusLabel(status = state.saveStatus)
-                if (!state.isLoading) {
+
+                    // 2. Day Rating button right in the middle between Expense and Lock
+                    val dayRating = state.document.dayRating
+                    val ratingPillLabel = if (dayRating != null) "★ $dayRating/5" else "★ Rate"
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (dayRating != null) palette.primary else palette.surfaceCard)
+                            .border(
+                                1.dp,
+                                if (dayRating != null) palette.primary else palette.border,
+                                RoundedCornerShape(14.dp),
+                            )
+                            .clickable(enabled = !isLocked) { showDayRatingDialog = true }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = ratingPillLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (dayRating != null) palette.onPrimary else palette.ink,
+                            maxLines = 1,
+                        )
+                    }
+
+                    // 3. Lock button
                     if (isLocked) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 10.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -238,108 +290,177 @@ private fun DailyEditorPagePane(
                 Text(text = "Opening page…", color = palette.mutedInk)
             }
         } else {
-            // Subtle Prev / Swipe / Next day navigation strip at top of page
+            // Single compact strip: Prev day | collapsed Trackers / Agenda toggles | Next day
+            val trackerCount = state.habits.size + state.activeGoals.size
+            val hasLinkedCalendar = state.linkedCalendarAccount != null
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.surfaceCard.copy(alpha = 0.45f))
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                    .background(palette.surfaceCard.copy(alpha = 0.4f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(enabled = canGoPrev) {
-                            viewModel.flushSave()
-                            onStepDay(-1)
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                IconButton(
+                    onClick = {
+                        viewModel.flushSave()
+                        onStepDay(-1)
+                    },
+                    enabled = canGoPrev,
+                    modifier = Modifier.size(30.dp),
                 ) {
                     Icon(
                         imageVector = OliveIcons.ChevronLeft,
                         contentDescription = "Previous day",
                         tint = if (canGoPrev) palette.ink else palette.border,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text(
-                        text = "Prev Day",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (canGoPrev) palette.ink else palette.border,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-                Text(
-                    text = "Swipe page ⇄",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.mutedInk,
-                )
+
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(enabled = canGoNext) {
-                            viewModel.flushSave()
-                            onStepDay(1)
-                        }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Next Day",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (canGoNext) palette.ink else palette.border,
+                    CompactSubbarPill(
+                        label = if (trackerCount > 0) "Trackers ($trackerCount)" else "Trackers",
+                        active = trackersExpanded,
+                        onClick = {
+                            if (trackerCount > 0) {
+                                trackersExpanded = !trackersExpanded
+                            } else if (!isLocked) {
+                                viewModel.flushSave()
+                                onOpenHabitsGoals()
+                            }
+                        },
                     )
-                    Spacer(modifier = Modifier.width(2.dp))
+                    if (hasLinkedCalendar) {
+                        CompactSubbarPill(
+                            label = if (state.hasCalendarPermission) {
+                                "Agenda (${state.calendarEvents.size})"
+                            } else {
+                                "Agenda"
+                            },
+                            active = calendarExpanded,
+                            onClick = {
+                                if (!state.hasCalendarPermission) {
+                                    calendarPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_CALENDAR,
+                                            Manifest.permission.WRITE_CALENDAR,
+                                        ),
+                                    )
+                                } else {
+                                    calendarExpanded = !calendarExpanded
+                                    if (calendarExpanded) {
+                                        viewModel.refreshGoogleCalendarEvents()
+                                        viewModel.requestBackgroundCalendarSync()
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        viewModel.flushSave()
+                        onStepDay(1)
+                    },
+                    enabled = canGoNext,
+                    modifier = Modifier.size(30.dp),
+                ) {
                     Icon(
                         imageVector = OliveIcons.ChevronRight,
                         contentDescription = "Next day",
                         tint = if (canGoNext) palette.ink else palette.border,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
             HairlineDivider()
 
-            AnimatedVisibility(
-                visible = expensesExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                DailyExpensesCard(
-                    expenses = state.expenses,
-                    totalAmount = state.dailyExpenseTotal,
-                    readOnly = isLocked,
-                    onAddExpense = viewModel::addExpense,
-                    onUpdateExpense = viewModel::updateExpense,
-                    onDeleteExpense = viewModel::deleteExpense,
-                    onClose = { expensesExpanded = false },
-                )
-            }
             RichPaperEditorBody(
                 document = state.document,
                 onDocumentChange = viewModel::onDocumentChange,
                 mediaStorage = viewModel.mediaStorage,
                 readOnly = isLocked,
-                showDailyHeader = true,
+                showDailyHeader = false,
                 middleContent = {
-                    DailyTrackersSection(
-                        habits = state.habits,
-                        activeGoals = state.activeGoals,
-                        expanded = trackersExpanded,
-                        readOnly = isLocked,
-                        onToggleExpanded = { trackersExpanded = !trackersExpanded },
-                        onRateHabit = viewModel::rateHabit,
-                        onRateGoal = viewModel::rateGoal,
-                        onManageTrackers = {
-                            viewModel.flushSave()
-                            onOpenHabitsGoals()
-                        },
-                    )
+                    if (trackersExpanded || (hasLinkedCalendar && calendarExpanded)) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (hasLinkedCalendar && calendarExpanded) {
+                                DailyGoogleCalendarSection(
+                                    calendarName = state.linkedCalendarName ?: state.linkedCalendarAccount!!,
+                                    events = state.calendarEvents,
+                                    hasPermission = state.hasCalendarPermission,
+                                    expanded = true,
+                                    readOnly = isLocked,
+                                    onToggleExpanded = { calendarExpanded = false },
+                                    onAddEvent = {
+                                        val intent = viewModel.googleCalendarSyncManager?.buildInsertEventIntent(
+                                            dateIso = state.dateIso,
+                                            title = state.document.dayTitle,
+                                        )
+                                        if (intent != null) {
+                                            runCatching { context.startActivity(intent) }
+                                        }
+                                    },
+                                    onOpenEvent = { item ->
+                                        val intent = viewModel.googleCalendarSyncManager?.buildViewEventIntent(
+                                            eventId = item.eventId,
+                                            startMillis = item.startMillis,
+                                        )
+                                        if (intent != null) {
+                                            runCatching { context.startActivity(intent) }
+                                        }
+                                    },
+                                )
+                                if (trackersExpanded) HairlineDivider()
+                            }
+                            if (trackersExpanded) {
+                                DailyTrackersSection(
+                                    habits = state.habits,
+                                    activeGoals = state.activeGoals,
+                                    expanded = true,
+                                    readOnly = isLocked,
+                                    onToggleExpanded = { trackersExpanded = false },
+                                    onRateHabit = viewModel::rateHabit,
+                                    onRateGoal = viewModel::rateGoal,
+                                    onManageTrackers = {
+                                        viewModel.flushSave()
+                                        onOpenHabitsGoals()
+                                    },
+                                )
+                            }
+                        }
+                    }
                 },
                 placeholder = "Write about today…",
             )
         }
+    }
+
+    if (showDayRatingDialog && !isLocked) {
+        DayRatingWheelDialog(
+            initialRating = state.document.dayRating,
+            onSave = { selected ->
+                viewModel.setDayRating(selected)
+                showDayRatingDialog = false
+            },
+            onDismiss = { showDayRatingDialog = false },
+        )
+    }
+
+    if (showExpensesDialog) {
+        DailyExpensesDialog(
+            expenses = state.expenses,
+            totalAmount = state.dailyExpenseTotal,
+            readOnly = isLocked,
+            onAddExpense = viewModel::addExpense,
+            onUpdateExpense = viewModel::updateExpense,
+            onDeleteExpense = viewModel::deleteExpense,
+            onDismiss = { showExpensesDialog = false },
+        )
     }
 
     if (showLockWarningDialog) {
@@ -552,14 +673,38 @@ private fun DailyTrackersSection(
 }
 
 @Composable
-private fun DailyExpensesCard(
+private fun CompactSubbarPill(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) palette.primary else palette.background)
+            .border(1.dp, if (active) palette.primary else palette.border, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = if (active) palette.onPrimary else palette.ink,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun DailyExpensesDialog(
     expenses: List<ExpenseEntity>,
     totalAmount: Double,
     readOnly: Boolean,
     onAddExpense: (item: String, amount: Double, note: String) -> Unit,
     onUpdateExpense: (expenseId: Long, item: String, amount: Double, note: String) -> Unit,
     onDeleteExpense: (expenseId: Long) -> Unit,
-    onClose: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val palette = LocalOlivePalette.current
     var itemText by remember { mutableStateOf("") }
@@ -567,8 +712,8 @@ private fun DailyExpensesCard(
     var noteText by remember { mutableStateOf("") }
     var editingId by remember { mutableStateOf<Long?>(null) }
 
-    val parsedAmount = amountText.trim().toDoubleOrNull()
-    val canSubmit = !readOnly && itemText.trim().isNotEmpty() && parsedAmount != null && parsedAmount > 0.0
+    val parsedAmount = amountText.trim().toDoubleOrNull() ?: 0.0
+    val canSubmit = !readOnly && itemText.trim().isNotEmpty() && parsedAmount > 0.0
 
     fun resetForm() {
         itemText = ""
@@ -577,186 +722,188 @@ private fun DailyExpensesCard(
         editingId = null
     }
 
-    PaperCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        cornerRadius = 12.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.background,
+            border = BorderStroke(1.dp, palette.border),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column {
-                    Text(
-                        text = "Daily Expenses",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = palette.ink,
-                    )
-                    Text(
-                        text = "${expenses.size} item(s) · Total ${formatExpenseAmount(totalAmount)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.primary,
-                    )
-                }
-                Text(
-                    text = "Done",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.mutedInk,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onClose)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-            }
-
-            if (!readOnly) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = itemText,
-                        onValueChange = { itemText = it },
-                        singleLine = true,
-                        label = { Text("Item") },
-                        placeholder = { Text("Coffee, Lunch…") },
-                        modifier = Modifier.weight(1.3f),
-                    )
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { raw ->
-                            val filtered = raw.filter { it.isDigit() || it == '.' }
-                            if (filtered.count { it == '.' } <= 1) {
-                                amountText = filtered
-                            }
-                        },
-                        singleLine = true,
-                        label = { Text("Amount") },
-                        placeholder = { Text("0.00") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(0.9f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedTextField(
-                        value = noteText,
-                        onValueChange = { noteText = it },
-                        singleLine = true,
-                        label = { Text("Note (optional)") },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (editingId != null) {
-                        TextButton(onClick = ::resetForm) {
-                            Text("Cancel", color = palette.mutedInk)
-                        }
+                    Column {
+                        Text(
+                            text = "Daily Expenses",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.ink,
+                        )
+                        Text(
+                            text = "${expenses.size} item(s) · Total ${formatExpenseAmount(totalAmount)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primary,
+                        )
                     }
-                    Button(
-                        onClick = {
-                            val amt = parsedAmount ?: return@Button
-                            val currentEditId = editingId
-                            if (currentEditId == null) {
-                                onAddExpense(itemText, amt, noteText)
-                            } else {
-                                onUpdateExpense(currentEditId, itemText, amt, noteText)
-                            }
-                            resetForm()
-                        },
-                        enabled = canSubmit,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primary,
-                            contentColor = palette.onPrimary,
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    ) {
-                        Text(if (editingId == null) "+ Add" else "Save")
+                    TextButton(onClick = onDismiss) {
+                        Text("Done", color = palette.mutedInk)
                     }
                 }
-            }
 
-            if (expenses.isEmpty()) {
-                Text(
-                    text = "No expenses logged for this day yet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.mutedInk,
-                )
-            } else {
-                HairlineDivider()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 190.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    expenses.forEach { expense ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.background)
-                                .border(1.dp, palette.border, RoundedCornerShape(8.dp))
-                                .clickable(enabled = !readOnly) {
-                                    editingId = expense.id
-                                    itemText = expense.item
-                                    amountText = formatExpenseAmountRaw(expense.amount)
-                                    noteText = expense.note
+                if (!readOnly) {
+                    // Rotating Amount Wheel synced with Amount text input
+                    RotaryAmountWheel(
+                        amount = parsedAmount,
+                        onAmountChange = { nextAmt ->
+                            amountText = formatExpenseAmountRaw(nextAmt)
+                        },
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = itemText,
+                            onValueChange = { itemText = it },
+                            singleLine = true,
+                            label = { Text("Item") },
+                            placeholder = { Text("Coffee, Lunch…") },
+                            modifier = Modifier.weight(1.3f),
+                        )
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { raw ->
+                                val filtered = raw.filter { it.isDigit() || it == '.' }
+                                if (filtered.count { it == '.' } <= 1) {
+                                    amountText = filtered
                                 }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            },
+                            singleLine = true,
+                            label = { Text("Amount") },
+                            placeholder = { Text("0") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(0.9f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = noteText,
+                            onValueChange = { noteText = it },
+                            singleLine = true,
+                            label = { Text("Note (optional)") },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (editingId != null) {
+                            TextButton(onClick = ::resetForm) {
+                                Text("Cancel", color = palette.mutedInk)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                val currentEditId = editingId
+                                if (currentEditId == null) {
+                                    onAddExpense(itemText, parsedAmount, noteText)
+                                } else {
+                                    onUpdateExpense(currentEditId, itemText, parsedAmount, noteText)
+                                }
+                                resetForm()
+                            },
+                            enabled = canSubmit,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.primary,
+                                contentColor = palette.onPrimary,
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = expense.item,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = palette.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (expense.note.isNotBlank()) {
+                            Text(if (editingId == null) "+ Add" else "Save")
+                        }
+                    }
+                }
+
+                if (expenses.isEmpty()) {
+                    Text(
+                        text = "No expenses logged for this day yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedInk,
+                    )
+                } else {
+                    HairlineDivider()
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        expenses.forEach { expense ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.surfaceCard.copy(alpha = 0.6f))
+                                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !readOnly) {
+                                        editingId = expense.id
+                                        itemText = expense.item
+                                        amountText = formatExpenseAmountRaw(expense.amount)
+                                        noteText = expense.note
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = expense.note,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.mutedInk,
+                                        text = expense.item,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = palette.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (expense.note.isNotBlank()) {
+                                        Text(
+                                            text = expense.note,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.mutedInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                            }
-                            Text(
-                                text = formatExpenseAmount(expense.amount),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = palette.primary,
-                            )
-                            if (!readOnly) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                IconButton(
-                                    onClick = {
-                                        if (editingId == expense.id) resetForm()
-                                        onDeleteExpense(expense.id)
-                                    },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = OliveIcons.Trash,
-                                        contentDescription = "Delete expense",
-                                        tint = palette.mutedInk,
-                                        modifier = Modifier.size(15.dp),
-                                    )
+                                Text(
+                                    text = formatExpenseAmount(expense.amount),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = palette.primary,
+                                )
+                                if (!readOnly) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    IconButton(
+                                        onClick = {
+                                            if (editingId == expense.id) resetForm()
+                                            onDeleteExpense(expense.id)
+                                        },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = OliveIcons.Trash,
+                                            contentDescription = "Delete expense",
+                                            tint = palette.mutedInk,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -780,5 +927,154 @@ private fun formatExpenseAmountRaw(amount: Double): String {
         amount.toLong().toString()
     } else {
         String.format(Locale.US, "%.2f", amount)
+    }
+}
+
+@Composable
+private fun DailyGoogleCalendarSection(
+    calendarName: String,
+    events: List<CalendarEventItem>,
+    hasPermission: Boolean,
+    expanded: Boolean,
+    readOnly: Boolean,
+    onToggleExpanded: () -> Unit,
+    onAddEvent: () -> Unit,
+    onOpenEvent: (CalendarEventItem) -> Unit,
+) {
+    val palette = LocalOlivePalette.current
+    val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) }
+    val zone = remember { ZoneId.systemDefault() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.surfaceCard.copy(alpha = 0.4f))
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (hasPermission) {
+                        "Google Calendar (${events.size})"
+                    } else {
+                        "Google Calendar (Tap to allow)"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (hasPermission) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (expanded) "Hide" else "Show",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedInk,
+                    )
+                }
+            }
+            if (hasPermission && !readOnly) {
+                Text(
+                    text = "+ Event",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onAddEvent)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded && hasPermission,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = calendarName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "Auto-synced",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primary,
+                    )
+                }
+                if (events.isEmpty()) {
+                    Text(
+                        text = "No Google Calendar events scheduled on this day.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedInk,
+                    )
+                } else {
+                    events.forEach { ev ->
+                        val timeText = if (ev.allDay) {
+                            "All day"
+                        } else {
+                            val start = Instant.ofEpochMilli(ev.startMillis).atZone(zone).toLocalTime().format(timeFmt)
+                            val end = Instant.ofEpochMilli(ev.endMillis).atZone(zone).toLocalTime().format(timeFmt)
+                            "$start – $end"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.background)
+                                .border(0.8.dp, palette.border, RoundedCornerShape(8.dp))
+                                .clickable { onOpenEvent(ev) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ev.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (ev.location.isNotBlank()) "$timeText · ${ev.location}" else timeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

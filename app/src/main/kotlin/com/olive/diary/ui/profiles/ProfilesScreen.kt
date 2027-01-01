@@ -1,5 +1,8 @@
 package com.olive.diary.ui.profiles
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.olive.diary.data.local.entity.ProfileEntity
+import com.olive.diary.ui.components.DeviceCalendarPickerDialog
 import com.olive.diary.ui.components.OliveIcons
 import com.olive.diary.ui.components.OliveTopBar
 import com.olive.diary.ui.components.PaperCard
@@ -65,6 +69,33 @@ fun ProfilesScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var renamingProfile by remember { mutableStateOf<ProfileEntity?>(null) }
     var deletingProfile by remember { mutableStateOf<ProfileEntity?>(null) }
+    var pendingCalendarProfile by remember { mutableStateOf<ProfileEntity?>(null) }
+
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val granted = result[Manifest.permission.READ_CALENDAR] == true &&
+            result[Manifest.permission.WRITE_CALENDAR] == true
+        val target = pendingCalendarProfile
+        pendingCalendarProfile = null
+        if (granted && target != null) {
+            viewModel.openCalendarPickerForProfile(target)
+        }
+    }
+
+    fun requestCalendarForProfile(profile: ProfileEntity) {
+        if (viewModel.hasCalendarPermissions()) {
+            viewModel.openCalendarPickerForProfile(profile)
+        } else {
+            pendingCalendarProfile = profile
+            calendarPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_CALENDAR,
+                    Manifest.permission.WRITE_CALENDAR,
+                ),
+            )
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -118,6 +149,29 @@ fun ProfilesScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (state.linkMessage != null) {
+                item {
+                    PaperCard(borderColor = palette.primary) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = state.linkMessage!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = viewModel::clearLinkMessage) {
+                                Text("OK", color = palette.primary)
+                            }
+                        }
+                    }
+                }
+            }
             items(state.profiles, key = { it.id }) { profile ->
                 val isActive = profile.id == state.activeProfileId
                 ProfileRow(
@@ -128,11 +182,25 @@ fun ProfilesScreen(
                         viewModel.switchProfile(profile.id)
                         onBack()
                     },
+                    onConnectCalendar = { requestCalendarForProfile(profile) },
+                    onDisconnectCalendar = { viewModel.disconnectCalendar(profile.id) },
                     onRename = { renamingProfile = profile },
                     onDelete = { deletingProfile = profile },
                 )
             }
         }
+    }
+
+    val calendarProfile = state.linkingProfile
+    if (calendarProfile != null) {
+        DeviceCalendarPickerDialog(
+            profileName = calendarProfile.name,
+            calendars = state.deviceCalendars,
+            isLoading = state.isLoadingCalendars,
+            selectedCalendarId = calendarProfile.googleCalendarId,
+            onSelect = { cal -> viewModel.linkCalendarToProfile(calendarProfile.id, cal) },
+            onDismiss = viewModel::dismissCalendarPicker,
+        )
     }
 
     if (showCreateDialog) {
@@ -213,6 +281,8 @@ private fun ProfileRow(
     isActive: Boolean,
     canDelete: Boolean,
     onSelect: () -> Unit,
+    onConnectCalendar: () -> Unit,
+    onDisconnectCalendar: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -260,6 +330,41 @@ private fun ProfileRow(
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.primary,
                     )
+                }
+                val linkedAccount = profile.googleAccountName
+                if (!linkedAccount.isNullOrBlank()) {
+                    Text(
+                        text = "Google Calendar · $linkedAccount",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.mutedInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    Text(
+                        text = if (profile.googleCalendarId != null) "Switch Calendar" else "Connect Google",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onConnectCalendar)
+                            .padding(vertical = 2.dp),
+                    )
+                    if (profile.googleCalendarId != null) {
+                        Text(
+                            text = "Unlink",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.error,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(onClick = onDisconnectCalendar)
+                                .padding(vertical = 2.dp),
+                        )
+                    }
                 }
             }
             IconButton(onClick = onRename) {

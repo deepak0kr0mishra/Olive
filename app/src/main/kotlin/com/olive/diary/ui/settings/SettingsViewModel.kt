@@ -7,13 +7,18 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.olive.diary.data.backup.BackupParseResult
 import com.olive.diary.data.backup.BackupPreview
+import com.olive.diary.data.calendar.DeviceCalendar
+import com.olive.diary.data.local.entity.ProfileEntity
 import com.olive.diary.data.preferences.ThemeMode
 import com.olive.diary.data.repository.OliveRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,18 +33,30 @@ data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.OLIVE_PAPER,
     val autoBackupTreeUri: String? = null,
     val lastAutoBackupMs: Long = 0L,
+    val activeProfile: ProfileEntity? = null,
+    val deviceCalendars: List<DeviceCalendar> = emptyList(),
+    val showCalendarPicker: Boolean = false,
+    val isCalendarLoading: Boolean = false,
     val statusMessage: String? = null,
     val isErrorStatus: Boolean = false,
     val importDialog: ImportDialogState = ImportDialogState.None,
 )
 
-/** ViewModel for theme switching, encrypted auto-backup folder, and SAF export/import. */
+/** ViewModel for theme switching, Google Calendar profile sync, encrypted auto-backup, and SAF export/import. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModel(
     private val repository: OliveRepository,
 ) : ViewModel() {
 
     private val _status = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val _importDialog = MutableStateFlow<ImportDialogState>(ImportDialogState.None)
+    private val _calendarPickerState = MutableStateFlow<Triple<Boolean, Boolean, List<DeviceCalendar>>>(
+        Triple(false, false, emptyList()),
+    )
+
+    private val activeProfileFlow = repository.activeProfileId
+        .filterNotNull()
+        .flatMapLatest { repository.observeProfile(it) }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         repository.themeMode,
@@ -47,6 +64,8 @@ class SettingsViewModel(
         repository.lastAutoBackupMs,
         _status,
         _importDialog,
+        activeProfileFlow,
+        _calendarPickerState,
     ) { values ->
         val themeMode = values[0] as ThemeMode
         val treeUri = values[1] as String?
@@ -54,10 +73,17 @@ class SettingsViewModel(
         @Suppress("UNCHECKED_CAST")
         val statusPair = values[3] as Pair<String?, Boolean>
         val importDialog = values[4] as ImportDialogState
+        val activeProfile = values[5] as ProfileEntity?
+        @Suppress("UNCHECKED_CAST")
+        val calState = values[6] as Triple<Boolean, Boolean, List<DeviceCalendar>>
         SettingsUiState(
             themeMode = themeMode,
             autoBackupTreeUri = treeUri,
             lastAutoBackupMs = lastBackupMs,
+            activeProfile = activeProfile,
+            showCalendarPicker = calState.first,
+            isCalendarLoading = calState.second,
+            deviceCalendars = calState.third,
             statusMessage = statusPair.first,
             isErrorStatus = statusPair.second,
             importDialog = importDialog,
@@ -67,6 +93,58 @@ class SettingsViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SettingsUiState(),
     )
+
+    fun hasCalendarPermissions(): Boolean = repository.hasCalendarPermissions()
+
+    fun openCalendarPicker() {
+        viewModelScope.launch {
+            _calendarPickerState.value = Triple(true, true, emptyList())
+            val calendars = repository.listDeviceCalendars()
+            _calendarPickerState.value = Triple(true, false, calendars)
+        }
+    }
+
+    fun dismissCalendarPicker() {
+        _calendarPickerState.value = Triple(false, false, emptyList())
+    }
+
+    fun linkCalendarToActiveProfile(calendar: DeviceCalendar) {
+        val profile = uiState.value.activeProfile ?: return
+        _calendarPickerState.value = Triple(false, false, emptyList())
+        viewModelScope.launch {
+            val syncedCount = repository.linkGoogleCalendar(profile.id, calendar)
+            val msg = if (syncedCount > 0) {
+                "Linked ${calendar.displayName} (${calendar.accountName}) to \"${profile.name}\" and synced $syncedCount reminder(s)."
+            } else {
+                "Linked ${calendar.displayName} (${calendar.accountName}) to \"${profile.name}\". All existing diary entries stay untouched."
+            }
+            _status.value = msg to false
+        }
+    }
+
+    fun syncCalendarRemindersNow() {
+        val profile = uiState.value.activeProfile ?: return
+        if (!repository.hasCalendarPermissions()) {
+            _status.value = "Calendar permission needed before syncing." to true
+            return
+        }
+        viewModelScope.launch {
+            val count = repository.syncProfileRemindersToGoogleCalendar(profile.id)
+            _status.value = if (count > 0) {
+                "Synced $count reminder(s) with Google Calendar." to false
+            } else {
+                "Requested Google Calendar sync for ${profile.googleAccountName ?: profile.name}." to false
+            }
+        }
+    }
+
+    fun disconnectGoogleCalendar() {
+        val profile = uiState.value.activeProfile ?: return
+        viewModelScope.launch {
+            repository.unlinkGoogleCalendar(profile.id)
+            _status.value = "Disconnected Google Calendar from \"${profile.name}\". Local data unchanged." to false
+        }
+    }
 
     fun setThemeMode(mode: ThemeMode) {
         repository.setThemeMode(mode)

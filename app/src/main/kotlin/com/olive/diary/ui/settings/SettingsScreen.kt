@@ -1,5 +1,6 @@
 package com.olive.diary.ui.settings
 
+import android.Manifest
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,8 +48,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.olive.diary.BuildConfig
 import com.olive.diary.data.preferences.ThemeMode
+import com.olive.diary.ui.components.DeviceCalendarPickerDialog
 import com.olive.diary.ui.components.HairlineDivider
 import com.olive.diary.ui.components.OliveIcons
+import com.olive.diary.ui.components.OliveSectionHeader
 import com.olive.diary.ui.components.OliveTopBar
 import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.theme.LocalOlivePalette
@@ -70,6 +73,32 @@ fun SettingsScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
     var pendingAutoBackupTreeUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCalendarAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val granted = result[Manifest.permission.READ_CALENDAR] == true &&
+            result[Manifest.permission.WRITE_CALENDAR] == true
+        if (granted) {
+            pendingCalendarAction?.invoke()
+        }
+        pendingCalendarAction = null
+    }
+
+    fun runWithCalendarPermission(action: () -> Unit) {
+        if (viewModel.hasCalendarPermissions()) {
+            action()
+        } else {
+            pendingCalendarAction = action
+            calendarPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_CALENDAR,
+                    Manifest.permission.WRITE_CALENDAR,
+                ),
+            )
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -108,8 +137,7 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
-            .navigationBarsPadding(),
+            .background(palette.background),
     ) {
         OliveTopBar(
             title = "Settings & Backup",
@@ -147,12 +175,11 @@ fun SettingsScreen(
                 }
             }
 
-            // Appearance Section (5 Themes)
+            // Appearance Section (7 Paper & Dark Themes)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Themes",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = palette.mutedInk,
+                OliveSectionHeader(
+                    title = "Appearance",
+                    subtitle = "Choose your paper or dark charcoal theme",
                 )
                 PaperCard {
                     ThemeMode.entries.forEachIndexed { index, mode ->
@@ -204,6 +231,84 @@ fun SettingsScreen(
                         }
                         if (index < ThemeMode.entries.lastIndex) {
                             HairlineDivider()
+                        }
+                    }
+                }
+            }
+
+            // Google Calendar Sync (per active Olive profile)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Google Calendar Sync",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.mutedInk,
+                )
+                PaperCard {
+                    val activeProfile = state.activeProfile
+                    val isLinked = activeProfile?.googleCalendarId != null
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (activeProfile != null) {
+                                "Active Olive profile: \"${activeProfile.name}\". Connecting your Google account links calendar sync directly to this profile—all existing diary entries stay safe."
+                            } else {
+                                "Connect your Google Calendar account so reminders and daily events sync cleanly with Google Calendar."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedInk,
+                        )
+
+                        if (isLinked) {
+                            Text(
+                                text = "Connected: ${activeProfile.googleCalendarName ?: "Google Calendar"} (${activeProfile.googleAccountName ?: ""})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.primary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { runWithCalendarPermission { viewModel.syncCalendarRemindersNow() } },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, palette.border),
+                                ) {
+                                    Text("Sync Now", color = palette.primary)
+                                }
+                                OutlinedButton(
+                                    onClick = { runWithCalendarPermission { viewModel.openCalendarPicker() } },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, palette.border),
+                                ) {
+                                    Text("Switch", color = palette.ink)
+                                }
+                            }
+                            Text(
+                                text = "Disconnect",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.error,
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .clickable(onClick = viewModel::disconnectGoogleCalendar)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        } else {
+                            Button(
+                                onClick = { runWithCalendarPermission { viewModel.openCalendarPicker() } },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.primary,
+                                    contentColor = palette.onPrimary,
+                                ),
+                                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            ) {
+                                Text("Connect Google Calendar")
+                            }
                         }
                     }
                 }
@@ -346,7 +451,7 @@ fun SettingsScreen(
                         )
                     }
                     Text(
-                        text = "All entries, habits, goals, images, and encrypted secret pages stay strictly on this device with zero internet permissions.",
+                        text = "All diary entries, habits, goals, images, and encrypted secret pages stay private on this device. Optional Google Calendar sync talks directly to your device's Calendar app.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.mutedInk,
                     )
@@ -394,6 +499,17 @@ fun SettingsScreen(
                 viewModel.configureEncryptedAutoBackup(treeUri, passphrase)
             },
             onDismiss = { pendingAutoBackupTreeUri = null },
+        )
+    }
+
+    if (state.showCalendarPicker) {
+        DeviceCalendarPickerDialog(
+            profileName = state.activeProfile?.name ?: "Personal",
+            calendars = state.deviceCalendars,
+            isLoading = state.isCalendarLoading,
+            selectedCalendarId = state.activeProfile?.googleCalendarId,
+            onSelect = viewModel::linkCalendarToActiveProfile,
+            onDismiss = viewModel::dismissCalendarPicker,
         )
     }
 }

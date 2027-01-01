@@ -3,7 +3,10 @@ package com.olive.diary.ui.editor
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.olive.diary.data.calendar.CalendarEventItem
+import com.olive.diary.data.calendar.GoogleCalendarSyncManager
 import com.olive.diary.data.local.entity.ExpenseEntity
+import com.olive.diary.data.local.entity.ProfileEntity
 import com.olive.diary.data.media.MediaStorage
 import com.olive.diary.data.model.PageDocument
 import com.olive.diary.data.model.PaperStyle
@@ -49,6 +52,10 @@ data class DailyEditorUiState(
     val activeGoals: List<DailyGoalItem> = emptyList(),
     val expenses: List<ExpenseEntity> = emptyList(),
     val dailyExpenseTotal: Double = 0.0,
+    val linkedCalendarAccount: String? = null,
+    val linkedCalendarName: String? = null,
+    val calendarEvents: List<CalendarEventItem> = emptyList(),
+    val hasCalendarPermission: Boolean = false,
     val saveStatus: SaveStatus = SaveStatus.IDLE,
 )
 
@@ -63,6 +70,10 @@ class DailyEditorViewModel(
     private val dateIso = OliveDate2027.formatIso(date)
 
     val mediaStorage: MediaStorage? = repository.mediaStorage
+    val googleCalendarSyncManager: GoogleCalendarSyncManager? = repository.googleCalendarSyncManager
+
+    private val _calendarEvents = MutableStateFlow<List<CalendarEventItem>>(emptyList())
+    private var hasLoadedInitialCalendar = false
 
     private val _uiState = MutableStateFlow(
         DailyEditorUiState(
@@ -77,6 +88,11 @@ class DailyEditorViewModel(
     private var debounceJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            googleCalendarSyncManager?.observeCalendarChanges()?.collect {
+                refreshGoogleCalendarEvents()
+            }
+        }
         viewModelScope.launch {
             repository.ensureInitialized()
             repository.activeProfileId
@@ -109,6 +125,8 @@ class DailyEditorViewModel(
                         repository.observeActiveGoalsForDate(profileId, dateIso),
                         repository.observeGoalRatingsForDate(profileId, dateIso),
                         repository.observeExpensesForDate(profileId, dateIso),
+                        repository.observeProfile(profileId),
+                        _calendarEvents,
                     ) { values ->
                         @Suppress("UNCHECKED_CAST")
                         val habits = values[1] as List<com.olive.diary.data.local.entity.HabitEntity>
@@ -120,6 +138,9 @@ class DailyEditorViewModel(
                         val gRatings = values[4] as Map<Long, Int>
                         @Suppress("UNCHECKED_CAST")
                         val expenses = values[5] as List<ExpenseEntity>
+                        val profile = values[6] as ProfileEntity?
+                        @Suppress("UNCHECKED_CAST")
+                        val calEvents = values[7] as List<CalendarEventItem>
 
                         val habitItems = habits.map { h ->
                             DailyHabitItem(
@@ -137,19 +158,47 @@ class DailyEditorViewModel(
                                 rating = gRatings[g.id] ?: 0,
                             )
                         }
-                        Triple(habitItems, goalItems, expenses)
+                        Triple(
+                            Triple(habitItems, goalItems, expenses),
+                            profile,
+                            calEvents,
+                        )
                     }
-                }.collect { (habitItems, goalItems, expenses) ->
+                }.collect { (trackerData, profile, calEvents) ->
+                    val (habitItems, goalItems, expenses) = trackerData
                     _uiState.update {
                         it.copy(
                             habits = habitItems,
                             activeGoals = goalItems,
                             expenses = expenses,
                             dailyExpenseTotal = expenses.sumOf { e -> e.amount },
+                            linkedCalendarAccount = profile?.googleAccountName,
+                            linkedCalendarName = profile?.googleCalendarName,
+                            hasCalendarPermission = repository.hasCalendarPermissions(),
+                            calendarEvents = calEvents,
                         )
+                    }
+                    val profileId = profile?.id
+                    if (profileId != null && profile.googleCalendarId != null && repository.hasCalendarPermissions() && !hasLoadedInitialCalendar) {
+                        hasLoadedInitialCalendar = true
+                        refreshGoogleCalendarEvents()
                     }
                 }
         }
+    }
+
+    fun refreshGoogleCalendarEvents() {
+        val profileId = activeProfileId ?: return
+        viewModelScope.launch {
+            val events = repository.loadGoogleEventsForDate(profileId, dateIso)
+            _calendarEvents.value = events
+            _uiState.update { it.copy(hasCalendarPermission = repository.hasCalendarPermissions()) }
+        }
+    }
+
+    fun requestBackgroundCalendarSync() {
+        val profileId = activeProfileId ?: return
+        repository.triggerAutoCalendarSync(profileId)
     }
 
     fun onDocumentChange(newDocument: PageDocument) {
@@ -164,6 +213,12 @@ class DailyEditorViewModel(
         if (nextSerialized != lastPersistedRaw) {
             scheduleDebouncedSave()
         }
+    }
+
+    fun setDayRating(rating: Int?) {
+        val current = _uiState.value.document
+        if (current.isLocked) return
+        onDocumentChange(current.copy(dayRating = rating?.coerceIn(1, 5)))
     }
 
     fun rateHabit(habitId: Long, rating: Int?) {

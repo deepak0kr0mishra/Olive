@@ -32,6 +32,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.olive.diary.ui.components.OliveEmptyState
+import com.olive.diary.ui.components.OliveIcons
+import com.olive.diary.ui.components.OliveSearchBar
 import com.olive.diary.ui.components.OliveTopBar
 import com.olive.diary.ui.components.PaperCard
 import com.olive.diary.ui.theme.LocalOlivePalette
@@ -63,20 +66,10 @@ fun SearchScreen(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = viewModel::setQuery,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search notebook…") },
-                placeholder = { Text("Keyword, #tag, expense item, date…") },
-                trailingIcon = {
-                    if (state.query.isNotEmpty()) {
-                        TextButton(onClick = { viewModel.setQuery("") }) {
-                            Text("Clear", color = palette.primary)
-                        }
-                    }
-                },
+            OliveSearchBar(
+                query = state.query,
+                onQueryChange = viewModel::setQuery,
+                placeholder = "Search keyword, #tag, expense, or date…",
             )
 
             Row(
@@ -145,25 +138,21 @@ fun SearchScreen(
                     }
                 }
                 item {
-                    PaperCard {
-                        Text(
-                            text = "Type any word, #tag, expense item, habit, or reminder to search offline across your active profile.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.mutedInk,
-                            modifier = Modifier.padding(18.dp),
-                        )
-                    }
+                    OliveEmptyState(
+                        icon = OliveIcons.Search,
+                        title = "Search your entire notebook",
+                        message = "Find diary words, #tags, logged expenses, habits, goals, or reminders—100% offline.",
+                    )
                 }
             } else if (state.results.isEmpty()) {
                 item {
-                    PaperCard {
-                        Text(
-                            text = "No matches for \"${state.query.trim()}\".",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.mutedInk,
-                            modifier = Modifier.padding(18.dp),
-                        )
-                    }
+                    OliveEmptyState(
+                        icon = OliveIcons.Search,
+                        title = "No matches found",
+                        message = "Nothing matched \"${state.query.trim()}\". Try another keyword or scope.",
+                        actionLabel = "Clear Search",
+                        onAction = { viewModel.setQuery("") },
+                    )
                 }
             } else {
                 item {

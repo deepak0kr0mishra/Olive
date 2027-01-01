@@ -28,6 +28,9 @@ data class BackupProfile(
     val goals: List<BackupGoal> = emptyList(),
     val expenses: List<BackupExpense> = emptyList(),
     val reminders: List<BackupReminder> = emptyList(),
+    val googleAccountName: String? = null,
+    val googleCalendarId: Long? = null,
+    val googleCalendarName: String? = null,
 )
 
 @Serializable

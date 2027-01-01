@@ -23,6 +23,7 @@ class OliveBootReceiver : BroadcastReceiver() {
                     val scheduler = OliveReminderScheduler(app)
                     val upcoming = app.database.reminderDao().getEnabledFuture(System.currentTimeMillis())
                     upcoming.forEach { scheduler.schedule(it) }
+                    app.repository.syncAllLinkedProfilesToGoogleCalendar()
                 }
             } finally {
                 pendingResult.finish()

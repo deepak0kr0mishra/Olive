@@ -152,5 +152,23 @@ class StatisticsCalculatorTest {
         assertEquals(450.0, summary.moodSpendCorrelation.goodMoodAvgSpend!!, 0.01) // Jan 10 (rating 5, spend 450)
         assertEquals(0.0, summary.moodSpendCorrelation.lowMoodAvgSpend!!, 0.01) // Jan 11 (rating 3, spend 0)
         assertEquals(5.0f, summary.moodSpendCorrelation.goodMoodAvgHabitStars!!, 0.01f)
+
+        // New overview consistency, heatmap filter & trend period checks
+        assertEquals(12, summary.elapsedDaysInSpan)
+        assertEquals(25, summary.writingConsistencyPercent) // 3 written / 12 elapsed = 25%
+        assertEquals(100, summary.habitConsistencyPercent) // 2 of 2 ratings >= 4★
+        assertEquals(5, summary.overallGoalCoveragePercent) // average of 10% and 0%
+        assertEquals(1, summary.completedGoalCount)
+        assertTrue(summary.personalInsights.isNotEmpty())
+        assertTrue(dayHasRecordedMetricForFilter(day12, HeatmapActivityFilter.HABITS))
+        assertFalse(dayHasRecordedMetricForFilter(day12, HeatmapActivityFilter.WRITING))
+        assertTrue(heatmapIntensityForFilter(day10, HeatmapActivityFilter.RATINGS) == 4)
+
+        val weekPts = buildSeriesForPeriod(summary, OverviewGraphMetric.WRITING, TrendPeriod.WEEK)
+        assertEquals(7, weekPts.size)
+        val monthPts = buildSeriesForPeriod(summary, OverviewGraphMetric.EXPENSES, TrendPeriod.MONTH)
+        assertEquals(31, monthPts.size)
+        val yearPts = buildSeriesForPeriod(summary, OverviewGraphMetric.DAY_RATING, TrendPeriod.YEAR)
+        assertEquals(14, yearPts.size)
     }
 }

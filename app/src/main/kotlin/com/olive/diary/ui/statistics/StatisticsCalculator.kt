@@ -123,6 +123,34 @@ data class HabitImpactInsight(
     val otherDaysAvgSpend: Double?,
 )
 
+enum class HeatmapActivityFilter(val label: String) {
+    ALL("All"),
+    WRITING("Writing"),
+    RATINGS("Ratings"),
+    HABITS("Habits"),
+    SPEND("Spend"),
+}
+
+enum class TrendPeriod(val label: String) {
+    WEEK("Week"),
+    MONTH("Month"),
+    YEAR("Year"),
+}
+
+data class WeekdayWritingStatistic(
+    val dayOfWeek: DayOfWeek,
+    val shortLabel: String,
+    val writtenDays: Int,
+    val avgWords: Int,
+)
+
+data class PersonalInsight(
+    val category: String,
+    val title: String,
+    val detail: String,
+    val sampleNote: String,
+)
+
 data class MoodSpendCorrelation(
     val goodMoodDaysCount: Int = 0,
     val goodMoodAvgSpend: Double? = null,
@@ -174,6 +202,19 @@ data class StatisticsSummary(
     val dayOfWeekExpenses: List<DayOfWeekExpenseStatistic> = emptyList(),
     val habitImpacts: List<HabitImpactInsight> = emptyList(),
     val moodSpendCorrelation: MoodSpendCorrelation = MoodSpendCorrelation(),
+    val elapsedDaysInSpan: Int = 1,
+    val writingConsistencyPercent: Int = 0,
+    val avgWordsPerWrittenDay: Int = 0,
+    val habitConsistencyPercent: Int? = null,
+    val highHabitRatingsCount: Int = 0,
+    val completedGoalCount: Int = 0,
+    val overallGoalCoveragePercent: Int? = null,
+    val writtenDaysMomDelta: String? = null,
+    val dayRatingMomDelta: String? = null,
+    val habitAvgMomDelta: String? = null,
+    val spendMomDelta: String? = null,
+    val weekdayWritingStats: List<WeekdayWritingStatistic> = emptyList(),
+    val personalInsights: List<PersonalInsight> = emptyList(),
 )
 
 /** Pure aggregation engine computing 2027 writing, rating, habit, and goal statistics. */
@@ -551,9 +592,271 @@ object StatisticsCalculator {
             dayOfWeekExpenses = dayOfWeekExpenses,
             habitImpacts = habitImpacts,
             moodSpendCorrelation = moodSpendCorrelation,
+            elapsedDaysInSpan = computeElapsedDays(today2027),
+            writingConsistencyPercent = if (daysWritten == 0) 0 else {
+                ((daysWritten.toFloat() / computeElapsedDays(today2027).toFloat()) * 100f)
+                    .toInt()
+                    .coerceIn(1, 100)
+            },
+            avgWordsPerWrittenDay = if (daysWritten == 0) 0 else (totalWords / daysWritten),
+            habitConsistencyPercent = if (habitRatings.isEmpty()) null else {
+                ((habitRatings.count { it.rating >= 4 }.toFloat() / habitRatings.size.toFloat()) * 100f)
+                    .toInt()
+                    .coerceIn(0, 100)
+            },
+            highHabitRatingsCount = habitRatings.count { it.rating >= 4 },
+            completedGoalCount = goalStats.count { it.status == GoalStatus.COMPLETED },
+            overallGoalCoveragePercent = if (goalStats.isEmpty()) null else {
+                (goalStats.map { it.coverageFraction }.average() * 100.0).toInt().coerceIn(0, 100)
+            },
+            writtenDaysMomDelta = computeWrittenMomDelta(monthlyStats, thisYm, prevYm),
+            dayRatingMomDelta = computeRatingMomDelta(monthlyStats, thisYm, prevYm, useHabit = false),
+            habitAvgMomDelta = computeRatingMomDelta(monthlyStats, thisYm, prevYm, useHabit = true),
+            spendMomDelta = computeSpendMomDelta(monthlyStats, thisYm, prevYm),
+            weekdayWritingStats = computeWeekdayWriting(dayDetails),
+            personalInsights = buildPersonalInsights(
+                monthlyStats = monthlyStats,
+                habitStats = habitStats,
+                habitImpacts = habitImpacts,
+                dayOfWeekExpenses = dayOfWeekExpenses,
+                longestRun = longestRun,
+                totalWords = totalWords,
+                daysWritten = daysWritten,
+                thisYm = thisYm,
+                prevYm = prevYm,
+            ),
         )
     }
 
     private fun totalExpenseEntriesOrZero(days: List<DayActivityDetail>): Int =
         days.sumOf { it.expenseCount }
+
+    private fun computeElapsedDays(today2027: LocalDate): Int {
+        val start = LocalDate.of(2027, 1, 1)
+        val clamped = when {
+            today2027.isBefore(start) -> start
+            today2027.isAfter(LocalDate.of(2027, 12, 31)) -> LocalDate.of(2027, 12, 31)
+            else -> today2027
+        }
+        return (ChronoUnit.DAYS.between(start, clamped).toInt() + 1).coerceAtLeast(1)
+    }
+
+    private fun computeWrittenMomDelta(
+        monthlyStats: List<MonthlyStatistic>,
+        thisYm: YearMonth,
+        prevYm: YearMonth,
+    ): String? {
+        val cur = monthlyStats.firstOrNull { it.yearMonth == thisYm } ?: return null
+        val prev = monthlyStats.firstOrNull { it.yearMonth == prevYm } ?: return null
+        if (prev.writtenDays == 0 && cur.writtenDays == 0) return null
+        if (prev.writtenDays == 0) return "${cur.writtenDays}d this mo"
+        val diff = cur.writtenDays - prev.writtenDays
+        val sign = if (diff > 0) "+" else ""
+        return "$sign${diff}d vs ${OliveDate2027.shortMonthName(prevYm)}"
+    }
+
+    private fun computeRatingMomDelta(
+        monthlyStats: List<MonthlyStatistic>,
+        thisYm: YearMonth,
+        prevYm: YearMonth,
+        useHabit: Boolean,
+    ): String? {
+        val cur = monthlyStats.firstOrNull { it.yearMonth == thisYm } ?: return null
+        val prev = monthlyStats.firstOrNull { it.yearMonth == prevYm } ?: return null
+        val curVal = if (useHabit) cur.avgHabitStars else cur.avgDayRating
+        val prevVal = if (useHabit) prev.avgHabitStars else prev.avgDayRating
+        if (curVal == null || prevVal == null) return null
+        val diff = curVal - prevVal
+        val sign = if (diff > 0f) "+" else ""
+        return String.format(Locale.US, "%s%.1f vs %s", sign, diff, OliveDate2027.shortMonthName(prevYm))
+    }
+
+    private fun computeSpendMomDelta(
+        monthlyStats: List<MonthlyStatistic>,
+        thisYm: YearMonth,
+        prevYm: YearMonth,
+    ): String? {
+        val cur = monthlyStats.firstOrNull { it.yearMonth == thisYm } ?: return null
+        val prev = monthlyStats.firstOrNull { it.yearMonth == prevYm } ?: return null
+        if (prev.expenseCount == 0) return null
+        val pct = (((cur.expenseTotal - prev.expenseTotal) / prev.expenseTotal.coerceAtLeast(1.0)) * 100.0).toInt()
+        val sign = if (pct > 0) "+" else ""
+        return "$sign$pct% vs ${OliveDate2027.shortMonthName(prevYm)}"
+    }
+
+    private fun computeWeekdayWriting(
+        dayDetails: Map<LocalDate, DayActivityDetail>,
+    ): List<WeekdayWritingStatistic> {
+        val written = dayDetails.values.filter { it.hasWriting }
+        return DayOfWeek.entries.map { dow ->
+            val matching = written.filter { it.date.dayOfWeek == dow }
+            WeekdayWritingStatistic(
+                dayOfWeek = dow,
+                shortLabel = dow.getDisplayName(TextStyle.SHORT, Locale.getDefault()).take(3),
+                writtenDays = matching.size,
+                avgWords = if (matching.isEmpty()) 0 else matching.sumOf { it.wordCount } / matching.size,
+            )
+        }
+    }
+
+    private fun buildPersonalInsights(
+        monthlyStats: List<MonthlyStatistic>,
+        habitStats: List<HabitStatistic>,
+        habitImpacts: List<HabitImpactInsight>,
+        dayOfWeekExpenses: List<DayOfWeekExpenseStatistic>,
+        longestRun: Int,
+        totalWords: Int,
+        daysWritten: Int,
+        thisYm: YearMonth,
+        prevYm: YearMonth,
+    ): List<PersonalInsight> {
+        val insights = mutableListOf<PersonalInsight>()
+
+        // 1. Most consistent writing month
+        val bestWrittenMonth = monthlyStats.filter { it.writtenDays >= 2 }.maxByOrNull { it.writtenDays }
+        if (bestWrittenMonth != null) {
+            val ratePct = ((bestWrittenMonth.writtenDays.toFloat() / bestWrittenMonth.totalDays) * 100f).toInt()
+            insights += PersonalInsight(
+                category = "Consistency",
+                title = "Most consistent month: ${OliveDate2027.formatMonthYear(bestWrittenMonth.yearMonth)}",
+                detail = "${bestWrittenMonth.writtenDays} of ${bestWrittenMonth.totalDays} days written ($ratePct%) · ${bestWrittenMonth.totalWords} words.",
+                sampleNote = "Based on ${bestWrittenMonth.writtenDays} recorded entries",
+            )
+        }
+
+        // 2. Best-rated month (requires >= 2 rated days in a month)
+        val bestRatedMonth = monthlyStats.filter { it.avgDayRating != null }.maxByOrNull { it.avgDayRating ?: 0f }
+        if (bestRatedMonth != null && bestRatedMonth.avgDayRating != null) {
+            insights += PersonalInsight(
+                category = "Mood",
+                title = "Highest rated month: ${OliveDate2027.formatMonthYear(bestRatedMonth.yearMonth)}",
+                detail = String.format(
+                    Locale.US,
+                    "Average day score of %.1f / 5 during this month.",
+                    bestRatedMonth.avgDayRating,
+                ),
+                sampleNote = if (longestRun >= 2) "Longest consecutive writing run: $longestRun days" else "All rated days included",
+            )
+        } else if (daysWritten >= 2) {
+            insights += PersonalInsight(
+                category = "Writing",
+                title = "Peak writing streak: $longestRun consecutive days",
+                detail = "You have written $totalWords words across $daysWritten daily page(s).",
+                sampleNote = "Sample: $daysWritten day(s)",
+            )
+        }
+
+        // 3. Most consistent habit (requires >= 2 rated days)
+        val topHabit = habitStats.filter { it.ratedDaysCount >= 2 && it.averageStars != null }
+            .maxByOrNull { it.averageStars ?: 0f }
+        if (topHabit != null && topHabit.averageStars != null) {
+            insights += PersonalInsight(
+                category = "Habits",
+                title = "Steadiest habit: ${topHabit.title}",
+                detail = String.format(
+                    Locale.US,
+                    "Averaging %.1f ★ with %d five-star day(s).",
+                    topHabit.averageStars,
+                    topHabit.fiveStarCount,
+                ),
+                sampleNote = "Sample: ${topHabit.ratedDaysCount} rated day(s)",
+            )
+        }
+
+        // 4. Non-causal Habit × Mood association (only when both comparison groups have data)
+        val bestImpact = habitImpacts.firstOrNull {
+            it.highDaysCount >= 2 && it.highDaysAvgMood != null && it.otherDaysAvgMood != null
+        }
+        if (bestImpact != null && bestImpact.highDaysAvgMood != null && bestImpact.otherDaysAvgMood != null) {
+            insights += PersonalInsight(
+                category = "Pattern",
+                title = "${bestImpact.title} & daily ratings often move together",
+                detail = String.format(
+                    Locale.US,
+                    "On days rated ≥4★ for \"%s\", average day score was %.1f/5 vs %.1f/5 on other rated days.",
+                    bestImpact.title,
+                    bestImpact.highDaysAvgMood,
+                    bestImpact.otherDaysAvgMood,
+                ),
+                sampleNote = "Observed across ${bestImpact.highDaysCount} high-habit day(s) · association only",
+            )
+        }
+
+        // 5. Spending pattern (top weekday or month comparison)
+        val topSpendWeekday = dayOfWeekExpenses.filter { it.entryCount >= 2 }.maxByOrNull { it.totalAmount }
+        if (topSpendWeekday != null) {
+            insights += PersonalInsight(
+                category = "Spending",
+                title = "Highest spend weekday: ${topSpendWeekday.fullLabel}",
+                detail = "${formatStatAmount(topSpendWeekday.totalAmount)} total logged on ${topSpendWeekday.fullLabel}s.",
+                sampleNote = "Sample: ${topSpendWeekday.entryCount} expense entry(s)",
+            )
+        } else {
+            val spendDelta = computeSpendMomDelta(monthlyStats, thisYm, prevYm)
+            if (spendDelta != null) {
+                insights += PersonalInsight(
+                    category = "Spending",
+                    title = "Monthly spend pace: $spendDelta",
+                    detail = "Compares your recorded spending this month against ${OliveDate2027.formatMonthYear(prevYm)}.",
+                    sampleNote = "Based on logged daily expenses",
+                )
+            }
+        }
+
+        return insights
+    }
+}
+
+fun heatmapIntensityForFilter(
+    detail: DayActivityDetail?,
+    filter: HeatmapActivityFilter,
+): Int {
+    if (detail == null) return 0
+    return when (filter) {
+        HeatmapActivityFilter.ALL -> detail.intensity
+        HeatmapActivityFilter.WRITING -> when {
+            !detail.hasWriting -> 0
+            detail.wordCount >= 250 -> 4
+            detail.wordCount >= 120 -> 3
+            detail.wordCount >= 30 -> 2
+            else -> 1
+        }
+        HeatmapActivityFilter.RATINGS -> when (val r = detail.dayRating) {
+            null -> 0
+            5 -> 4
+            4 -> 3
+            3 -> 2
+            else -> 1
+        }
+        HeatmapActivityFilter.HABITS -> {
+            val avg = detail.habitAvgStars ?: detail.goalAvgStars ?: return 0
+            when {
+                avg >= 4.5f -> 4
+                avg >= 3.5f -> 3
+                avg >= 2.5f -> 2
+                else -> 1
+            }
+        }
+        HeatmapActivityFilter.SPEND -> when {
+            detail.expenseCount == 0 -> 0
+            detail.expenseTotal >= 2000.0 -> 4
+            detail.expenseTotal >= 800.0 -> 3
+            detail.expenseTotal >= 200.0 -> 2
+            else -> 1
+        }
+    }
+}
+
+fun dayHasRecordedMetricForFilter(
+    detail: DayActivityDetail?,
+    filter: HeatmapActivityFilter,
+): Boolean {
+    if (detail == null) return false
+    return when (filter) {
+        HeatmapActivityFilter.ALL -> detail.hasAnyActivity
+        HeatmapActivityFilter.WRITING -> detail.hasWriting
+        HeatmapActivityFilter.RATINGS -> detail.dayRating != null
+        HeatmapActivityFilter.HABITS -> detail.habitRatingsCount > 0 || detail.goalRatingsCount > 0
+        HeatmapActivityFilter.SPEND -> detail.expenseCount > 0
+    }
 }
